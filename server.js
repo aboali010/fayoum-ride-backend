@@ -1,0 +1,173 @@
+// Fayoum Ride – backend (Express + Socket.io + SQLite)
+const express = require('express');
+const cors = require('cors');
+const http = require('http');
+const jwt = require('jsonwebtoken');
+const { DatabaseSync } = require('node:sqlite');
+const { Server } = require('socket.io');
+
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
+const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
+const OTP_TTL_MS = 5 * 60000;
+
+const db = new DatabaseSync('fayoum.db');
+db.exec('PRAGMA journal_mode = WAL');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE, name TEXT, role TEXT CHECK(role IN('rider','driver')), created_at INTEGER);
+CREATE TABLE IF NOT EXISTS otps(phone TEXT PRIMARY KEY, code TEXT, expires INTEGER, tries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS drivers(user_id INTEGER PRIMARY KEY, vehicle TEXT, plate TEXT, license_no TEXT, status TEXT DEFAULT 'approved', online INTEGER DEFAULT 0, lat REAL, lng REAL, rating_sum INTEGER DEFAULT 0, rating_count INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS rides(id INTEGER PRIMARY KEY AUTOINCREMENT, rider_id INTEGER, driver_id INTEGER, from_name TEXT, to_name TEXT, from_lat REAL, from_lng REAL, to_lat REAL, to_lng REAL, vehicle TEXT, price REAL, status TEXT, created_at INTEGER, accepted_at INTEGER, finished_at INTEGER);
+`);
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: '*' } });
+
+const onlineDrivers = new Map();
+
+const PLACES = [
+  { id: 'station', name: 'محطة قطار الفيوم', lat: 29.3084, lng: 30.8418 },
+  { id: 'cairo_stand', name: 'موقف القاهرة', lat: 29.31, lng: 30.84 },
+  { id: 'hospital', name: 'مستشفى الفيوم العام', lat: 29.3105, lng: 30.844 },
+  { id: 'university', name: 'جامعة الفيوم', lat: 29.319, lng: 30.87 },
+  { id: 'sinnuris', name: 'سنورس', lat: 29.4134, lng: 30.8664 },
+  { id: 'itsa', name: 'إطسا', lat: 29.2333, lng: 30.85 },
+  { id: 'tamiya', name: 'طامية', lat: 29.4833, lng: 30.9667 },
+  { id: 'tunis', name: 'قرية تونس', lat: 29.4678, lng: 30.5844 },
+  { id: 'qarun', name: 'بحيرة قارون', lat: 29.47, lng: 30.6 },
+  { id: 'rayan', name: 'وادي الريان', lat: 29.18, lng: 30.38 }
+];
+
+const VEHICLES = {
+  tuktuk: { label: 'توك توك', base: 8, per_km: 3 },
+  economy: { label: 'عربية عادية', base: 12, per_km: 5 },
+  comfort: { label: 'عربية مريحة', base: 18, per_km: 8 }
+};
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function requireAuth(req, res, next) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'مطلوب تسجيل الدخول' });
+  try {
+    req.user = jwt.verify(token, JWT_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ error: 'توكن غير صالح' });
+  }
+}
+
+app.post('/auth/otp', (req, res) => {
+  const { phone } = req.body;
+  if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const expires = Date.now() + OTP_TTL_MS;
+  db.prepare(`INSERT INTO otps(phone, code, expires, tries) VALUES(?, ?, ?, 0) ON CONFLICT(phone) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0`).run(phone, code, expires);
+  console.log(`OTP for ${phone}: ${code}`);
+  res.json({ ok: true });
+});
+
+app.post('/auth/verify', (req, res) => {
+  const { phone, code, name, role } = req.body;
+  const otp = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
+  if (!otp || otp.expires < Date.now() || otp.code !== code) return res.status(400).json({ error: 'الكود غلط أو انتهت صلاحيته' });
+  
+  db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
+  let user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+  if (!user) {
+    const info = db.prepare('INSERT INTO users(phone, name, role, created_at) VALUES(?, ?, ?, ?)').run(phone, name || 'مستخدم', role || 'rider', Date.now());
+    user = { id: info.lastInsertRowid, phone, name, role: role || 'rider' };
+    if (role === 'driver') {
+      db.prepare('INSERT INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'approved');
+    }
+  }
+  const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
+  res.json({ token, user });
+});
+
+app.get('/places', (req, res) => res.json(PLACES));
+
+app.post('/rides/quote', requireAuth, (req, res) => {
+  const { fromLat, fromLng, toLat, toLng } = req.body;
+  const km = Math.max(0.5, haversineKm(fromLat, fromLng, toLat, toLng));
+  const options = {};
+  for (const [key, v] of Object.entries(VEHICLES)) {
+    options[key] = { label: v.label, price: Math.max(v.base, Math.round(v.base + v.per_km * km)) };
+  }
+  res.json({ km: Math.round(km * 10) / 10, options });
+});
+
+app.post('/rides/request', requireAuth, (req, res) => {
+  if (req.user.role !== 'rider') return res.status(403).json({ error: 'أنت مش راكب' });
+  const { fromName, fromLat, fromLng, toName, toLat, toLng, vehicle } = req.body;
+  
+  const km = Math.max(0.5, haversineKm(fromLat, fromLng, toLat, toLng));
+  const price = Math.max(VEHICLES[vehicle].base, Math.round(VEHICLES[vehicle].base + VEHICLES[vehicle].per_km * km));
+
+  const info = db.prepare(`INSERT INTO rides(rider_id, from_name, from_lat, from_lng, to_name, to_lat, to_lng, vehicle, price, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'searching', ?)`).run(req.user.id, fromName, fromLat, fromLng, toName, toLat, toLng, vehicle, price, Date.now());
+  const rideId = info.lastInsertRowid;
+
+  const rideData = { id: rideId, from: fromName, to: toName, vehicle, price };
+  onlineDrivers.forEach((driver) => {
+    io.to(driver.socketId).emit('ride_request', rideData);
+  });
+
+  res.json({ ok: true, rideId });
+});
+
+app.post('/rides/:id/accept', requireAuth, (req, res) => {
+  if (req.user.role !== 'driver') return res.status(403).json({ error: 'أنت مش سواق' });
+  const rideId = req.params.id;
+  
+  const ride = db.prepare('SELECT * FROM rides WHERE id = ? AND status = ?').get(rideId, 'searching');
+  if (!ride) return res.status(400).json({ error: 'الرحلة دي اتقبلت خلاص أو مابقيتش موجودة' });
+
+  db.prepare('UPDATE rides SET driver_id = ?, status = ?, accepted_at = ? WHERE id = ?').run(req.user.id, 'accepted', Date.now(), rideId);
+  res.json({ ok: true, message: 'تم قبول الرحلة' });
+});
+
+io.on('connection', socket => {
+  socket.on('driver:online', ({ token, lat, lng }) => {
+    try {
+      const u = jwt.verify(token, JWT_SECRET);
+      if (u.role !== 'driver') return;
+      onlineDrivers.set(u.id, { socketId: socket.id, lat, lng, userId: u.id });
+      db.prepare('UPDATE drivers SET online = 1, lat = ?, lng = ? WHERE user_id = ?').run(lat, lng, u.id);
+      io.emit('driver:location_update', { driverId: u.id, lat, lng });
+    } catch {}
+  });
+
+  socket.on('driver:location', ({ token, lat, lng }) => {
+    try {
+      const u = jwt.verify(token, JWT_SECRET);
+      const d = onlineDrivers.get(u.id);
+      if (d) { d.lat = lat; d.lng = lng; }
+      db.prepare('UPDATE drivers SET lat = ?, lng = ? WHERE user_id = ?').run(lat, lng, u.id);
+      io.emit('driver:location_update', { driverId: u.id, lat, lng });
+    } catch {}
+  });
+
+  socket.on('disconnect', () => {
+    for (const [id, d] of onlineDrivers) {
+      if (d.socketId === socket.id) {
+        onlineDrivers.delete(id);
+        db.prepare('UPDATE drivers SET online = 0 WHERE user_id = ?').run(id);
+        break;
+      }
+    }
+  });
+});
+
+server.listen(PORT, () => console.log(`Fayoum Ride API on :${PORT}`));
