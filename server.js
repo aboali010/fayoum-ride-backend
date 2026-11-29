@@ -21,13 +21,14 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE, name TEXT, role TEXT CHECK(role IN('rider','driver')), created_at INTEGER);
 CREATE TABLE IF NOT EXISTS otps(phone TEXT PRIMARY KEY, code TEXT, expires INTEGER, tries INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS drivers(user_id INTEGER PRIMARY KEY, vehicle TEXT, plate TEXT, license_no TEXT, status TEXT DEFAULT 'approved', online INTEGER DEFAULT 0, lat REAL, lng REAL, rating_sum INTEGER DEFAULT 0, rating_count INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS drivers(user_id INTEGER PRIMARY KEY, vehicle TEXT, plate TEXT, license_no TEXT, status TEXT DEFAULT 'pending', online INTEGER DEFAULT 0, lat REAL, lng REAL, rating_sum INTEGER DEFAULT 0, rating_count INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS rides(id INTEGER PRIMARY KEY AUTOINCREMENT, rider_id INTEGER, driver_id INTEGER, from_name TEXT, to_name TEXT, from_lat REAL, from_lng REAL, to_lat REAL, to_lng REAL, vehicle TEXT, price REAL, status TEXT, created_at INTEGER, accepted_at INTEGER, finished_at INTEGER);
 `);
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+app.use(express.static('public'));
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
@@ -94,7 +95,7 @@ app.post('/auth/verify', (req, res) => {
     const info = db.prepare('INSERT INTO users(phone, name, role, created_at) VALUES(?, ?, ?, ?)').run(phone, name || 'مستخدم', role || 'rider', Date.now());
     user = { id: info.lastInsertRowid, phone, name, role: role || 'rider' };
     if (role === 'driver') {
-      db.prepare('INSERT INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'approved');
+      db.prepare('INSERT INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'pending');
     }
   }
   const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
