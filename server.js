@@ -1,4 +1,4 @@
-// Fayoum Ride – backend (Express + Socket.io + SQLite)
+// Fayoum Ride – backend (Express + Socket.io + SQLite + OpenRouteService)
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
@@ -10,6 +10,10 @@ const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
 const OTP_TTL_MS = 5 * 60000;
+
+// ⚠️ الصق مفتاح OpenRouteService بتاعك هنا مكان YOUR_API_KEY_HERE
+const ORS_API_KEY = 'YOUR_API_KEY_HERE';
+const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car'; // الرابط الجديد
 
 const db = new DatabaseSync('fayoum.db');
 db.exec('PRAGMA journal_mode = WAL');
@@ -44,9 +48,9 @@ const PLACES = [
 ];
 
 const VEHICLES = {
-  tuktuk: { label: 'توك توك', base: 8, per_km: 3 },
-  economy: { label: 'عربية عادية', base: 12, per_km: 5 },
-  comfort: { label: 'عربية مريحة', base: 18, per_km: 8 }
+  tuktuk: { label: 'توك توك', base: 8, per_km: 3, per_min: 0.3 },
+  economy: { label: 'عربية عادية', base: 12, per_km: 5, per_min: 0.5 },
+  comfort: { label: 'عربية مريحة', base: 18, per_km: 8, per_min: 0.8 }
 };
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -99,14 +103,49 @@ app.post('/auth/verify', (req, res) => {
 
 app.get('/places', (req, res) => res.json(PLACES));
 
-app.post('/rides/quote', requireAuth, (req, res) => {
+// تعديل: حساب السعر باستخدام OpenRouteService
+app.post('/rides/quote', requireAuth, async (req, res) => {
   const { fromLat, fromLng, toLat, toLng } = req.body;
-  const km = Math.max(0.5, haversineKm(fromLat, fromLng, toLat, toLng));
+  
+  let km = 0;
+  let durationMin = 0;
+
+  try {
+    // طلب المسار والوقت من OpenRouteService
+    const orsResponse = await fetch(`${ORS_URL}?api_key=${ORS_API_KEY}&start=${fromLng},${fromLat}&end=${toLng},${toLat}`);
+    const orsData = await orsResponse.json();
+
+    if (orsData.features && orsData.features.length > 0) {
+      const summary = orsData.features[0].properties.summary;
+      km = summary.distance / 1000; // المسافة بالمتر -> كم
+      durationMin = summary.duration / 60; // الوقت بالثواني -> دقايق
+    } else {
+      throw new Error('لم يتم العثور على مسار');
+    }
+  } catch (e) {
+    console.error('ORS Error:', e.message);
+    // لو حصل خطأ، نستخدم حساب تقريبي بالخط المستقيم
+    km = Math.max(0.5, haversineKm(fromLat, fromLng, toLat, toLng));
+    durationMin = km * 3; 
+  }
+
   const options = {};
   for (const [key, v] of Object.entries(VEHICLES)) {
-    options[key] = { label: v.label, price: Math.max(v.base, Math.round(v.base + v.per_km * km)) };
+    // معادلة التسعير الجديدة
+    const price = Math.round(v.base + (v.per_km * km) + (v.per_min * durationMin));
+    options[key] = { 
+      label: v.label, 
+      price: Math.max(v.base, price), 
+      distance_km: Math.round(km * 10) / 10,
+      duration_min: Math.round(durationMin)
+    };
   }
-  res.json({ km: Math.round(km * 10) / 10, options });
+  
+  res.json({ 
+    km: Math.round(km * 10) / 10, 
+    duration_min: Math.round(durationMin),
+    options 
+  });
 });
 
 app.post('/rides/request', requireAuth, (req, res) => {
@@ -170,5 +209,4 @@ io.on('connection', socket => {
   });
 });
 
-// تعديل مهم لـ Render: الاستماع على 0.0.0.0
 server.listen(PORT, '0.0.0.0', () => console.log(`Fayoum Ride API on :${PORT}`));
