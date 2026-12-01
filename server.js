@@ -1,4 +1,3 @@
-﻿// Fayoum Ride – backend (Express + Socket.io + SQLite + OpenRouteService)
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
@@ -11,9 +10,8 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
 const OTP_TTL_MS = 5 * 60000;
 
-// ⚠️ الصق مفتاح OpenRouteService بتاعك هنا مكان YOUR_API_KEY_HERE
-const ORS_API_KEY = 'YOUR_API_KEY_HERE';
-const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car'; // الرابط الجديد
+const ORS_API_KEY = process.env.ORS_API_KEY || 'YOUR_ORS_API_KEY_HERE';
+const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car';
 
 const db = new DatabaseSync('fayoum.db');
 db.exec('PRAGMA journal_mode = WAL');
@@ -21,7 +19,17 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE, name TEXT, role TEXT CHECK(role IN('rider','driver')), created_at INTEGER);
 CREATE TABLE IF NOT EXISTS otps(phone TEXT PRIMARY KEY, code TEXT, expires INTEGER, tries INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS drivers(user_id INTEGER PRIMARY KEY, vehicle TEXT, plate TEXT, license_no TEXT, status TEXT DEFAULT 'pending', online INTEGER DEFAULT 0, lat REAL, lng REAL, rating_sum INTEGER DEFAULT 0, rating_count INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS drivers(
+  user_id INTEGER PRIMARY KEY, 
+  vehicle_model TEXT, 
+  vehicle_color TEXT, 
+  plate TEXT, 
+  vehicle_type TEXT DEFAULT 'private',
+  status TEXT DEFAULT 'pending', 
+  online INTEGER DEFAULT 0, 
+  lat REAL, 
+  lng REAL
+);
 CREATE TABLE IF NOT EXISTS rides(id INTEGER PRIMARY KEY AUTOINCREMENT, rider_id INTEGER, driver_id INTEGER, from_name TEXT, to_name TEXT, from_lat REAL, from_lng REAL, to_lat REAL, to_lng REAL, vehicle TEXT, price REAL, status TEXT, created_at INTEGER, accepted_at INTEGER, finished_at INTEGER);
 `);
 
@@ -32,7 +40,6 @@ app.use(express.static('public'));
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
-
 const onlineDrivers = new Map();
 
 const PLACES = [
@@ -74,6 +81,11 @@ function requireAuth(req, res, next) {
   }
 }
 
+function requireAdmin(req, res, next) {
+  if (req.headers['x-admin-key'] !== ADMIN_KEY) return res.status(403).json({ error: 'غير مصرح' });
+  next();
+}
+
 app.post('/auth/otp', (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
@@ -95,58 +107,58 @@ app.post('/auth/verify', (req, res) => {
     const info = db.prepare('INSERT INTO users(phone, name, role, created_at) VALUES(?, ?, ?, ?)').run(phone, name || 'مستخدم', role || 'rider', Date.now());
     user = { id: info.lastInsertRowid, phone, name, role: role || 'rider' };
     if (role === 'driver') {
-      db.prepare('INSERT INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'pending');
+      db.prepare('INSERT OR IGNORE INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'pending');
     }
   }
   const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
   res.json({ token, user });
 });
 
+app.post('/drivers/register', requireAuth, (req, res) => {
+  if (req.user.role !== 'driver') return res.status(403).json({ error: 'أنت مش سواق' });
+  const { vehicle_model, vehicle_color, plate, vehicle_type } = req.body;
+  db.prepare('UPDATE drivers SET vehicle_model = ?, vehicle_color = ?, plate = ?, vehicle_type = ?, status = ? WHERE user_id = ?')
+    .run(vehicle_model, vehicle_color, plate, vehicle_type || 'private', 'pending', req.user.id);
+  res.json({ ok: true, message: 'بياناتك تحت المراجعة' });
+});
+
+app.get('/admin/drivers/pending', requireAdmin, (req, res) => {
+  const rows = db.prepare(`
+    SELECT u.id, u.phone, u.name, d.vehicle_model, d.vehicle_color, d.plate, d.vehicle_type, d.status
+    FROM users u JOIN drivers d ON d.user_id = u.id
+    WHERE d.status = 'pending'
+  `).all();
+  res.json(rows);
+});
+
+app.post('/admin/drivers/:id/approve', requireAdmin, (req, res) => {
+  db.prepare("UPDATE drivers SET status='approved' WHERE user_id=?").run(req.params.id);
+  res.json({ ok: true });
+});
+
 app.get('/places', (req, res) => res.json(PLACES));
 
-// تعديل: حساب السعر باستخدام OpenRouteService
 app.post('/rides/quote', requireAuth, async (req, res) => {
   const { fromLat, fromLng, toLat, toLng } = req.body;
-  
-  let km = 0;
-  let durationMin = 0;
-
+  let km = 0, durationMin = 0;
   try {
-    // طلب المسار والوقت من OpenRouteService
     const orsResponse = await fetch(`${ORS_URL}?api_key=${ORS_API_KEY}&start=${fromLng},${fromLat}&end=${toLng},${toLat}`);
     const orsData = await orsResponse.json();
-
     if (orsData.features && orsData.features.length > 0) {
       const summary = orsData.features[0].properties.summary;
-      km = summary.distance / 1000; // المسافة بالمتر -> كم
-      durationMin = summary.duration / 60; // الوقت بالثواني -> دقايق
-    } else {
-      throw new Error('لم يتم العثور على مسار');
-    }
+      km = summary.distance / 1000;
+      durationMin = summary.duration / 60;
+    } else { throw new Error('No route'); }
   } catch (e) {
-    console.error('ORS Error:', e.message);
-    // لو حصل خطأ، نستخدم حساب تقريبي بالخط المستقيم
     km = Math.max(0.5, haversineKm(fromLat, fromLng, toLat, toLng));
     durationMin = km * 3; 
   }
-
   const options = {};
   for (const [key, v] of Object.entries(VEHICLES)) {
-    // معادلة التسعير الجديدة
     const price = Math.round(v.base + (v.per_km * km) + (v.per_min * durationMin));
-    options[key] = { 
-      label: v.label, 
-      price: Math.max(v.base, price), 
-      distance_km: Math.round(km * 10) / 10,
-      duration_min: Math.round(durationMin)
-    };
+    options[key] = { label: v.label, price: Math.max(v.base, price) };
   }
-  
-  res.json({ 
-    km: Math.round(km * 10) / 10, 
-    duration_min: Math.round(durationMin),
-    options 
-  });
+  res.json({ km: Math.round(km * 10) / 10, duration_min: Math.round(durationMin), options });
 });
 
 app.post('/rides/request', requireAuth, (req, res) => {
@@ -163,17 +175,14 @@ app.post('/rides/request', requireAuth, (req, res) => {
   onlineDrivers.forEach((driver) => {
     io.to(driver.socketId).emit('ride_request', rideData);
   });
-
   res.json({ ok: true, rideId });
 });
 
 app.post('/rides/:id/accept', requireAuth, (req, res) => {
   if (req.user.role !== 'driver') return res.status(403).json({ error: 'أنت مش سواق' });
   const rideId = req.params.id;
-  
   const ride = db.prepare('SELECT * FROM rides WHERE id = ? AND status = ?').get(rideId, 'searching');
-  if (!ride) return res.status(400).json({ error: 'الرحلة دي اتقبلت خلاص أو مابقيتش موجودة' });
-
+  if (!ride) return res.status(400).json({ error: 'الرحلة دي اتقبلت خلاص' });
   db.prepare('UPDATE rides SET driver_id = ?, status = ?, accepted_at = ? WHERE id = ?').run(req.user.id, 'accepted', Date.now(), rideId);
   res.json({ ok: true, message: 'تم قبول الرحلة' });
 });
@@ -183,6 +192,11 @@ io.on('connection', socket => {
     try {
       const u = jwt.verify(token, JWT_SECRET);
       if (u.role !== 'driver') return;
+      const driver = db.prepare("SELECT status FROM drivers WHERE user_id = ?").get(u.id);
+      if (!driver || driver.status !== 'approved') {
+        socket.emit('error:not_approved', 'لازم يتم الموافقة عليك الأول');
+        return;
+      }
       onlineDrivers.set(u.id, { socketId: socket.id, lat, lng, userId: u.id });
       db.prepare('UPDATE drivers SET online = 1, lat = ?, lng = ? WHERE user_id = ?').run(lat, lng, u.id);
       io.emit('driver:location_update', { driverId: u.id, lat, lng });
