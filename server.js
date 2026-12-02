@@ -93,6 +93,8 @@ app.post('/auth/otp', (req, res) => {
   const expires = Date.now() + OTP_TTL_MS;
   db.prepare(`INSERT INTO otps(phone, code, expires, tries) VALUES(?, ?, ?, 0) ON CONFLICT(phone) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0`).run(phone, code, expires);
   console.log(`OTP for ${phone}: ${code}`);
+  // إرسال الكود عن طريق Socket لكل التطبيقات المتصلة
+  io.emit('otp_ready', { phone: phone, code: code });
   res.json({ ok: true });
 });
 
