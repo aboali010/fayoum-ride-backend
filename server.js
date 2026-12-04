@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const cors = require('cors');
 const http = require('http');
 const jwt = require('jsonwebtoken');
@@ -8,7 +8,11 @@ const { Server } = require('socket.io');
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
-const OTP_TTL_MS = 5 * 60000;
+
+// --- إعدادات Akedly (حط المفاتيح بتاعتك هنا) ---
+const AKEDLY_API_KEY = 'f9329089692f3c5eb4cc2387df75acade405c8455f524380d742018641702c4d';
+const AKEDLY_PIPELINE_ID = '6b13093c039a7c29331e0038';
+const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v1.2';
 
 const ORS_API_KEY = process.env.ORS_API_KEY || 'YOUR_ORS_API_KEY_HERE';
 const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car';
@@ -34,6 +38,7 @@ CREATE TABLE IF NOT EXISTS rides(id INTEGER PRIMARY KEY AUTOINCREMENT, rider_id 
 `);
 
 const app = express();
+app.set('trust proxy', 1); // عشان نعرف نجيب IP العميل الحقيقي على Render
 app.use(cors({ origin: '*', methods: ['GET', 'POST'], allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key'] }));
 app.use(express.json());
 app.use(express.static('public'));
@@ -86,34 +91,104 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-app.post('/auth/otp', (req, res) => {
+// --- 1. طلب كود OTP (عن طريق Akedly / WhatsApp) ---
+app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  const expires = Date.now() + OTP_TTL_MS;
-  db.prepare(`INSERT INTO otps(phone, code, expires, tries) VALUES(?, ?, ?, 0) ON CONFLICT(phone) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0`).run(phone, code, expires);
-  console.log(`OTP for ${phone}: ${code}`);
-  // إرسال الكود عن طريق Socket لكل التطبيقات المتصلة
-  io.emit('otp_ready', { phone: phone, code: code });
-  res.json({ ok: true });
+
+  // تحويل الرقم لصيغة دولية لمصر (مثلاً 01012345678 -> +201012345678)
+  const internationalPhone = '+2' + phone;
+
+  try {
+    // إرسال الطلب لـ Akedly عشان يبعت الكود على واتساب
+    const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-end-user-ip': req.ip // بنبعت IP العميل الحقيقي زي ما Akedly بيطلب
+      },
+      body: JSON.stringify({
+        APIKey: AKEDLY_API_KEY,
+        pipelineID: AKEDLY_PIPELINE_ID,
+        phone: internationalPhone
+      })
+    });
+
+    const akedlyData = await akedlyResponse.json();
+
+    if (!akedlyResponse.ok) {
+      console.error('Akedly Send Error:', akedlyData);
+      return res.status(400).json({ error: akedlyData.message || 'فشل إرسال الكود على واتساب' });
+    }
+
+    // بنحفظ الـ transactionReqID في الداتابيز عشان نستخدمه وقت التحقق
+    // (ممكن نستخدم الـ phone كـ key ونحفظ الـ ID مؤقتاً)
+    const transactionReqID = akedlyData.data.transactionReqID;
+    const expires = Date.now() + 5 * 60000;
+    
+    db.prepare(`INSERT INTO otps(phone, code, expires, tries) VALUES(?, ?, ?, 0) ON CONFLICT(phone) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0`)
+      .run(phone, transactionReqID, expires); // بنحفظ الـ ID في خانة الكود مؤقتاً
+
+    console.log(`OTP sent via WhatsApp to ${phone} (Transaction: ${transactionReqID})`);
+    res.json({ ok: true, message: 'تم إرسال الكود على واتساب' });
+
+  } catch (error) {
+    console.error('Akedly Network Error:', error);
+    res.status(500).json({ error: 'مشكلة في الاتصال بسيرفر الواتساب' });
+  }
 });
 
-app.post('/auth/verify', (req, res) => {
+// --- 2. التحقق من كود OTP (عن طريق Akedly) ---
+app.post('/auth/verify', async (req, res) => {
   const { phone, code, name, role } = req.body;
-  const otp = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
-  if (!otp || otp.expires < Date.now() || otp.code !== code) return res.status(400).json({ error: 'الكود غلط أو انتهت صلاحيته' });
   
-  db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
-  let user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
-  if (!user) {
-    const info = db.prepare('INSERT INTO users(phone, name, role, created_at) VALUES(?, ?, ?, ?)').run(phone, name || 'مستخدم', role || 'rider', Date.now());
-    user = { id: info.lastInsertRowid, phone, name, role: role || 'rider' };
-    if (role === 'driver') {
-      db.prepare('INSERT OR IGNORE INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'pending');
-    }
+  // بنجيب الـ transactionReqID اللي حفظناه
+  const otpRecord = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
+  if (!otpRecord || otpRecord.expires < Date.now()) {
+    return res.status(400).json({ error: 'الكود انتهت صلاحيته أو مش موجود' });
   }
-  const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
-  res.json({ token, user });
+
+  const transactionReqID = otpRecord.code;
+
+  try {
+    // بنبعت الكود اللي العميل دخله لـ Akedly عشان يتأكد منه
+    const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        transactionReqID: transactionReqID,
+        otp: code
+      })
+    });
+
+    const akedlyData = await akedlyResponse.json();
+
+    if (!akedlyResponse.ok || !akedlyData.verified) {
+      // لو الكود غلط، بنزود عدد المحاولات
+      db.prepare('UPDATE otps SET tries = tries + 1 WHERE phone = ?').run(phone);
+      return res.status(400).json({ error: 'الكود غلط يا بطل، جرب تاني.' });
+    }
+
+    // لو الكود صح، بنمسح الـ OTP ونكمل تسجيل الدخول
+    db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
+
+    let user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+    if (!user) {
+      const info = db.prepare('INSERT INTO users(phone, name, role, created_at) VALUES(?, ?, ?, ?)').run(phone, name || 'مستخدم', role || 'rider', Date.now());
+      user = { id: info.lastInsertRowid, phone, name, role: role || 'rider' };
+      if (role === 'driver') {
+        db.prepare('INSERT OR IGNORE INTO drivers(user_id, status) VALUES(?, ?)').run(user.id, 'pending');
+      }
+    }
+    const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
+    res.json({ token, user });
+
+  } catch (error) {
+    console.error('Akedly Verify Error:', error);
+    res.status(500).json({ error: 'مشكلة في التحقق من الكود' });
+  }
 });
 
 app.post('/drivers/register', requireAuth, (req, res) => {
