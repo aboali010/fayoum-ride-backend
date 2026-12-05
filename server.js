@@ -91,7 +91,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// --- 1. طلب كود OTP (عن طريق Akedly / WhatsApp) ---
+// --- 1. طلب كود OTP (الصيغة الصحيحة النهائية) ---
 app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
@@ -100,21 +100,20 @@ app.post('/auth/otp', async (req, res) => {
   const clientIp = req.headers['x-forwarded-for']?.split(',')[0] || req.ip || '127.0.0.1';
 
   try {
-    // إرسال مباشر بدون challenge - Akedly بتتعامل مع POW داخلياً عند استخدام API Key صحيح
+    // الصيغة الصحيحة: المفاتيح في الـ Body + هيدر IP
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${AKEDLY_API_KEY}`,
-        'x-end-user-ip': clientIp,
-        'x-akedly-pipeline-id': AKEDLY_PIPELINE_ID
+        'x-end-user-ip': clientIp
       },
       body: JSON.stringify({
+        APIKey: AKEDLY_API_KEY,
+        pipelineID: AKEDLY_PIPELINE_ID,
         phone: internationalPhone
       })
     });
 
-    // التأكد إن الرد JSON مش HTML
     const contentType = akedlyResponse.headers.get('content-type');
     if (!contentType || !contentType.includes('application/json')) {
       const text = await akedlyResponse.text();
@@ -163,11 +162,9 @@ app.post('/auth/verify', async (req, res) => {
   try {
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/verify`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${AKEDLY_API_KEY}`
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        APIKey: AKEDLY_API_KEY,
         transactionReqID: transactionReqID,
         otp: code
       })
