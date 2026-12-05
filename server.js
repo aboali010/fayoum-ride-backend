@@ -91,7 +91,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// --- 1. طلب كود OTP (الصيغة الصحيحة النهائية) ---
+// --- 1. طلب كود OTP (الصيغة البديلة: مفاتيح في Headers) ---
 app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
@@ -100,16 +100,16 @@ app.post('/auth/otp', async (req, res) => {
   const clientIp = req.headers['x-forwarded-for']?.split(',')[0] || req.ip || '127.0.0.1';
 
   try {
-    // الصيغة الصحيحة: المفاتيح في الـ Body + هيدر IP
+    // تجربة الصيغة البديلة: APIKey و pipelineID في الـ Headers
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-akedly-api-key': AKEDLY_API_KEY,
+        'x-akedly-pipeline-id': AKEDLY_PIPELINE_ID,
         'x-end-user-ip': clientIp
       },
       body: JSON.stringify({
-        APIKey: AKEDLY_API_KEY,
-        pipelineID: AKEDLY_PIPELINE_ID,
         phone: internationalPhone
       })
     });
@@ -162,9 +162,11 @@ app.post('/auth/verify', async (req, res) => {
   try {
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 
+        'Content-Type': 'application/json',
+        'x-akedly-api-key': AKEDLY_API_KEY
+      },
       body: JSON.stringify({
-        APIKey: AKEDLY_API_KEY,
         transactionReqID: transactionReqID,
         otp: code
       })
