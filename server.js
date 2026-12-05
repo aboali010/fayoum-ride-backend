@@ -9,10 +9,10 @@ const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
 
-// --- إعدادات Akedly (الرابط الصحيح v2) ---
+// --- إعدادات Akedly (الرابط الأساسي v1 + الهيدر الرسمي) ---
 const AKEDLY_API_KEY = 'f9329089692f3c5eb4cc2387df75acade405c8455f524380d742018641702c4d';
 const AKEDLY_PIPELINE_ID = '6b13093c039a7c29331e0038';
-const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v2'; 
+const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v1'; 
 
 const ORS_API_KEY = process.env.ORS_API_KEY || 'YOUR_ORS_API_KEY_HERE';
 const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car';
@@ -91,7 +91,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// --- 1. طلب كود OTP (باستخدام رابط v2 الصحيح) ---
+// --- 1. طلب كود OTP (الرابط v1 + الهيدر الرسمي x-akedly-api-key) ---
 app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
@@ -109,10 +109,10 @@ app.post('/auth/otp', async (req, res) => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-akedly-api-key': AKEDLY_API_KEY,
         'x-end-user-ip': clientIp
       },
       body: JSON.stringify({
-        APIKey: AKEDLY_API_KEY,
         pipelineID: AKEDLY_PIPELINE_ID,
         phone: internationalPhone
       })
@@ -169,9 +169,11 @@ app.post('/auth/verify', async (req, res) => {
   try {
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 
+        'Content-Type': 'application/json',
+        'x-akedly-api-key': AKEDLY_API_KEY
+      },
       body: JSON.stringify({
-        APIKey: AKEDLY_API_KEY,
         transactionReqID: transactionReqID,
         otp: code
       })
