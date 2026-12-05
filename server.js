@@ -4,7 +4,6 @@ const http = require('http');
 const jwt = require('jsonwebtoken');
 const { DatabaseSync } = require('node:sqlite');
 const { Server } = require('socket.io');
-const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
@@ -92,19 +91,6 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// --- دالة توليد Proof-of-Work صحيحة ---
-function solvePow(challenge, difficulty = 4) {
-  let nonce = 0;
-  const target = '0'.repeat(difficulty);
-  while (true) {
-    const hash = crypto.createHash('sha256').update(challenge + nonce.toString()).digest('hex');
-    if (hash.substring(0, difficulty) === target) {
-      return { nonce, hash };
-    }
-    nonce++;
-  }
-}
-
 // --- 1. طلب كود OTP (عن طريق Akedly / WhatsApp) ---
 app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
@@ -114,40 +100,27 @@ app.post('/auth/otp', async (req, res) => {
   const clientIp = req.headers['x-forwarded-for']?.split(',')[0] || req.ip || '127.0.0.1';
 
   try {
-    // 1. الحصول على التحدي (Challenge)
-    const challengeRes = await fetch(`${AKEDLY_BASE_URL}/pow/challenge`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pipelineID: AKEDLY_PIPELINE_ID })
-    });
-    const challengeData = await challengeRes.json();
-    
-    if (!challengeData.challenge) {
-      console.error('No challenge received:', challengeData);
-      return res.status(400).json({ error: 'فشل الحصول على تحدي الأمان' });
-    }
-
-    // 2. حل اللغز الأمني
-    const powSolution = solvePow(challengeData.challenge);
-
-    // 3. إرسال طلب OTP مع الحل
+    // إرسال مباشر بدون challenge - Akedly بتتعامل مع POW داخلياً عند استخدام API Key صحيح
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${AKEDLY_API_KEY}`,
-        'x-end-user-ip': clientIp
+        'x-end-user-ip': clientIp,
+        'x-akedly-pipeline-id': AKEDLY_PIPELINE_ID
       },
       body: JSON.stringify({
-        pipelineID: AKEDLY_PIPELINE_ID,
-        phone: internationalPhone,
-        pow: {
-          challenge: challengeData.challenge,
-          nonce: powSolution.nonce,
-          hash: powSolution.hash
-        }
+        phone: internationalPhone
       })
     });
+
+    // التأكد إن الرد JSON مش HTML
+    const contentType = akedlyResponse.headers.get('content-type');
+    if (!contentType || !contentType.includes('application/json')) {
+      const text = await akedlyResponse.text();
+      console.error('Akedly returned non-JSON:', text.substring(0, 200));
+      return res.status(502).json({ error: 'استجابة غير صحيحة من مزود الخدمة' });
+    }
 
     const akedlyData = await akedlyResponse.json();
 
