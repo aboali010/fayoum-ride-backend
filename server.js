@@ -9,7 +9,7 @@ const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
 
-// --- إعدادات Akedly (الرابط الأساسي v1 + الهيدر الرسمي) ---
+// --- إعدادات Akedly (الرابط v1 + الهيدر الرسمي) ---
 const AKEDLY_API_KEY = 'f9329089692f3c5eb4cc2387df75acade405c8455f524380d742018641702c4d';
 const AKEDLY_PIPELINE_ID = '6b13093c039a7c29331e0038';
 const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v1'; 
