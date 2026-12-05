@@ -12,7 +12,8 @@ const ADMIN_KEY = process.env.ADMIN_KEY || 'dev-admin';
 // --- إعدادات Akedly ---
 const AKEDLY_API_KEY = 'f9329089692f3c5eb4cc2387df75acade405c8455f524380d742018641702c4d';
 const AKEDLY_PIPELINE_ID = '6b13093c039a7c29331e0038';
-const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v1.2';
+// تجربة النسخة الأساسية للرابط بدل v1.2
+const AKEDLY_BASE_URL = 'https://api.akedly.io/api/v1'; 
 
 const ORS_API_KEY = process.env.ORS_API_KEY || 'YOUR_ORS_API_KEY_HERE';
 const ORS_URL = 'https://api.heigit.org/v2/directions/driving-car';
@@ -91,7 +92,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// --- 1. طلب كود OTP (الصيغة البديلة: مفاتيح في Headers) ---
+// --- 1. طلب كود OTP (مع Debug كامل) ---
 app.post('/auth/otp', async (req, res) => {
   const { phone } = req.body;
   if (!phone || !/^01\d{9}$/.test(phone)) return res.status(400).json({ error: 'رقم غير صالح' });
@@ -99,39 +100,48 @@ app.post('/auth/otp', async (req, res) => {
   const internationalPhone = '+2' + phone;
   const clientIp = req.headers['x-forwarded-for']?.split(',')[0] || req.ip || '127.0.0.1';
 
+  // طباعة البيانات اللي هتبعت للـ Logs عشان نتأكد منها
+  console.log('--- Akedly Debug Info ---');
+  console.log('URL:', `${AKEDLY_BASE_URL}/transactions/send`);
+  console.log('Phone:', internationalPhone);
+  console.log('PipelineID:', AKEDLY_PIPELINE_ID);
+  console.log('IP:', clientIp);
+
   try {
-    // تجربة الصيغة البديلة: APIKey و pipelineID في الـ Headers
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/send`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-akedly-api-key': AKEDLY_API_KEY,
-        'x-akedly-pipeline-id': AKEDLY_PIPELINE_ID,
         'x-end-user-ip': clientIp
       },
       body: JSON.stringify({
+        APIKey: AKEDLY_API_KEY,
+        pipelineID: AKEDLY_PIPELINE_ID,
         phone: internationalPhone
       })
     });
 
     const contentType = akedlyResponse.headers.get('content-type');
+    let responseData;
+    
     if (!contentType || !contentType.includes('application/json')) {
       const text = await akedlyResponse.text();
-      console.error('Akedly returned non-JSON:', text.substring(0, 200));
-      return res.status(502).json({ error: 'استجابة غير صحيحة من مزود الخدمة' });
+      console.error('Akedly returned non-JSON:', text.substring(0, 500));
+      return res.status(502).json({ error: 'استجابة غير صحيحة من مزود الخدمة (HTML/Error Page)' });
     }
 
-    const akedlyData = await akedlyResponse.json();
+    responseData = await akedlyResponse.json();
+    console.log('Akedly Response Status:', akedlyResponse.status);
+    console.log('Akedly Response Body:', JSON.stringify(responseData));
 
     if (!akedlyResponse.ok) {
-      console.error('Akedly Send Error:', JSON.stringify(akedlyData));
-      return res.status(400).json({ error: akedlyData.message || 'فشل إرسال الكود على واتساب' });
+      return res.status(400).json({ error: responseData.message || 'فشل إرسال الكود على واتساب' });
     }
 
-    const transactionReqID = akedlyData.data?.transactionReqID || akedlyData.transactionReqID;
+    const transactionReqID = responseData.data?.transactionReqID || responseData.transactionReqID;
     if (!transactionReqID) {
-      console.error('No transactionReqID in response:', JSON.stringify(akedlyData));
-      return res.status(400).json({ error: 'مشكلة في استجابة Akedly' });
+      console.error('No transactionReqID in response:', JSON.stringify(responseData));
+      return res.status(400).json({ error: 'مشكلة في استجابة Akedly (Missing ID)' });
     }
     
     const expires = Date.now() + 5 * 60000;
@@ -139,11 +149,11 @@ app.post('/auth/otp', async (req, res) => {
     db.prepare(`INSERT INTO otps(phone, code, expires, tries) VALUES(?, ?, ?, 0) ON CONFLICT(phone) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0`)
       .run(phone, transactionReqID, expires);
 
-    console.log(`OTP sent via WhatsApp to ${phone} (Transaction: ${transactionReqID})`);
+    console.log(`✅ OTP sent successfully to ${phone}`);
     res.json({ ok: true, message: 'تم إرسال الكود على واتساب' });
 
   } catch (error) {
-    console.error('Akedly Network Error:', error.message);
+    console.error('❌ Akedly Network Error:', error.message);
     res.status(500).json({ error: 'مشكلة في الاتصال بسيرفر الواتساب' });
   }
 });
@@ -162,11 +172,9 @@ app.post('/auth/verify', async (req, res) => {
   try {
     const akedlyResponse = await fetch(`${AKEDLY_BASE_URL}/transactions/verify`, {
       method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'x-akedly-api-key': AKEDLY_API_KEY
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        APIKey: AKEDLY_API_KEY,
         transactionReqID: transactionReqID,
         otp: code
       })
