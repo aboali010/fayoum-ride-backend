@@ -1,0 +1,757 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+class FirestoreRideRepository(
+    private val db: FirebaseFirestore,
+    private val otpDao: OtpDao,
+    private val akedlyOtpService: AkedlyOtpService = AkedlyOtpService(),
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        otpDao = FayoumDatabase.getInstance(context.applicationContext).otpDao()
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun <T> Flow<T>.wrapFirestoreErrors(
+        operationType: OperationType,
+        path: String,
+        expectedUid: String? = null
+    ): Flow<T> = catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val currentUid = auth.currentUser?.uid
+        val shouldLog = currentUid != null && (expectedUid == null || expectedUid == currentUid)
+        if (shouldLog) {
+            handleFirestoreError(firestoreError ?: error, operationType, path)
+        }
+        throw error
+    }
+
+    // --- Admin authorization check ---
+
+    suspend fun checkIsAdmin(uid: String): Boolean {
+        val current = auth.currentUser ?: return false
+        if (current.uid != uid) return false
+        if (current.isEmailVerified && current.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            return true
+        }
+        return try {
+            db.collection("admins").document(uid).get().await().exists()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // --- Real-time Firestore observation streams ---
+
+    fun observeUser(userId: String): Flow<UserProfileFs?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(UserProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.GET, path, uid)
+        )
+    }
+
+    fun observeDriver(driverId: String): Flow<DriverProfileFs?> = flow {
+        val uid = requireUserId()
+        check(uid == driverId) { "Signed-in user mismatch" }
+        val path = "drivers/$driverId"
+        emitAll(
+            db.collection("drivers").document(driverId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(DriverProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.GET, path, uid)
+        )
+    }
+
+    fun observeDriverLicense(driverId: String): Flow<DriverLicenseFs?> = flow {
+        val uid = requireUserId()
+        check(uid == driverId) { "Signed-in user mismatch" }
+        val path = "driver_licenses/$driverId"
+        emitAll(
+            db.collection("driver_licenses").document(driverId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(DriverLicenseFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.GET, path, uid)
+        )
+    }
+
+    fun observeOnlineApprovedDrivers(): Flow<List<DriverProfileFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("drivers")
+                .whereEqualTo("status", "approved")
+                .whereEqualTo("online", true)
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(DriverProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "drivers", uid)
+        )
+    }
+
+    fun observeRiderRides(riderId: String): Flow<List<RideFs>> = flow {
+        val uid = requireUserId()
+        check(uid == riderId) { "Signed-in user mismatch" }
+        emitAll(
+            db.collection("rides")
+                .whereEqualTo("riderId", riderId)
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(RideFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "rides", uid)
+        )
+    }
+
+    fun observeDriverRides(driverId: String): Flow<List<RideFs>> = flow {
+        val uid = requireUserId()
+        check(uid == driverId) { "Signed-in user mismatch" }
+        emitAll(
+            db.collection("rides")
+                .whereEqualTo("driverId", driverId)
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(RideFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "rides", uid)
+        )
+    }
+
+    fun observeSearchingRides(): Flow<List<RideFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("rides")
+                .whereEqualTo("status", "searching")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(RideFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "rides", uid)
+        )
+    }
+
+    // --- Admin-only collection streams (collect ONLY when isAdmin == true) ---
+
+    fun observeAllUsers(): Flow<List<UserProfileFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("users")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(UserProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "users", uid)
+        )
+    }
+
+    fun observeAllDrivers(): Flow<List<DriverProfileFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("drivers")
+                .snapshots()
+                .map { qs ->
+                    val statusOrder = mapOf("pending" to 0, "approved" to 1, "suspended" to 2)
+                    qs.toObjects(DriverProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<DriverProfileFs> { statusOrder[it.status] ?: 3 }
+                                .thenByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        )
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "drivers", uid)
+        )
+    }
+
+    fun observeAllDriverLicenses(): Flow<List<DriverLicenseFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("driver_licenses")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(DriverLicenseFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "driver_licenses", uid)
+        )
+    }
+
+    fun observeAllRides(): Flow<List<RideFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("rides")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(RideFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "rides", uid)
+        )
+    }
+
+    // --- WhatsApp OTP verification (local transaction record + Akedly) ---
+
+    suspend fun requestOtp(phone: String): Result<String> {
+        val cleanPhone = phone.trim()
+        if (!FayoumCatalog.isValidEgyptianPhone(cleanPhone)) {
+            return Result.failure(IllegalArgumentException("INVALID_PHONE"))
+        }
+        val sendResult = akedlyOtpService.sendWhatsAppOtp(cleanPhone)
+        val transactionReqID = sendResult.getOrElse { return Result.failure(it) }
+        val expiresAt = System.currentTimeMillis() + 5 * 60_000L
+        otpDao.upsert(OtpEntity(phone = cleanPhone, code = transactionReqID, expires = expiresAt, tries = 0))
+        return Result.success(cleanPhone)
+    }
+
+    suspend fun requestLocalTestOtp(phone: String): Result<String> {
+        val cleanPhone = phone.trim()
+        if (!FayoumCatalog.isValidEgyptianPhone(cleanPhone)) {
+            return Result.failure(IllegalArgumentException("INVALID_PHONE"))
+        }
+        val localCode = Random.nextInt(1000, 9999).toString()
+        val expiresAt = System.currentTimeMillis() + 5 * 60_000L
+        otpDao.upsert(OtpEntity(phone = cleanPhone, code = "LOCAL:$localCode", expires = expiresAt, tries = 0))
+        return Result.success(localCode)
+    }
+
+    suspend fun verifyOtpAndSaveUserProfile(
+        userId: String,
+        phone: String,
+        code: String,
+        name: String,
+        role: String
+    ): Result<UserProfileFs> {
+        val cleanPhone = phone.trim()
+        val cleanCode = code.trim()
+        val record = otpDao.getByPhone(cleanPhone)
+        if (record == null || record.expires < System.currentTimeMillis()) {
+            return Result.failure(IllegalStateException("OTP_EXPIRED"))
+        }
+        if (record.code.startsWith("LOCAL:")) {
+            val expected = record.code.removePrefix("LOCAL:")
+            if (cleanCode != expected) {
+                otpDao.incrementTries(cleanPhone)
+                return Result.failure(IllegalArgumentException("OTP_MISMATCH"))
+            }
+        } else {
+            val verifyResult = akedlyOtpService.verifyWhatsAppOtp(
+                transactionReqID = record.code,
+                otpCode = cleanCode
+            )
+            if (verifyResult.isFailure) {
+                val err = verifyResult.exceptionOrNull()
+                if (err is IllegalArgumentException && err.message == "OTP_MISMATCH") {
+                    otpDao.incrementTries(cleanPhone)
+                }
+                return Result.failure(err ?: IllegalStateException("OTP_VERIFY_FAILED"))
+            }
+        }
+        otpDao.deleteByPhone(cleanPhone)
+
+        return saveVerifiedUserProfile(
+            userId = userId,
+            name = name,
+            phone = cleanPhone,
+            role = role
+        )
+    }
+
+    suspend fun saveVerifiedUserProfile(
+        userId: String,
+        name: String,
+        phone: String,
+        role: String
+    ): Result<UserProfileFs> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val normalizedRole = if (role == "driver") "driver" else "rider"
+            val googleFallbackName = auth.currentUser?.displayName?.trim().orEmpty()
+            val sanitizedName = name.trim()
+                .ifEmpty { googleFallbackName }
+                .ifEmpty { if (normalizedRole == "driver") "سواق الفيوم" else "راكب الفيوم" }
+                .take(80)
+            val cleanPhone = phone.trim().take(20)
+
+            val docRef = db.collection("users").document(uid)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "name" to sanitizedName,
+                        "phone" to cleanPhone,
+                        "role" to normalizedRole,
+                        "phoneVerified" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to sanitizedName,
+                        "phone" to cleanPhone,
+                        "role" to normalizedRole,
+                        "phoneVerified" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val saved = docRef.get().await()
+                .toObject(UserProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: UserProfileFs(
+                    id = uid,
+                    userId = uid,
+                    name = sanitizedName,
+                    phone = cleanPhone,
+                    role = normalizedRole,
+                    phoneVerified = true
+                )
+            Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun switchUserRole(userId: String, newRole: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val normalized = if (newRole == "driver") "driver" else "rider"
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "role" to normalized,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Driver Registration & Presence ---
+
+    suspend fun registerDriverVehicle(
+        userId: String,
+        driverDisplayName: String,
+        driverPhone: String,
+        licenseName: String,
+        driverLicenseNumber: String,
+        vehicleLicenseNumber: String,
+        vehicleModel: String,
+        vehicleColor: String,
+        plate: String,
+        vehicleCondition: String,
+        vehicleType: String,
+        lat: Double,
+        lng: Double
+    ): Result<Unit> {
+        if (
+            licenseName.isBlank() ||
+            driverLicenseNumber.isBlank() ||
+            vehicleLicenseNumber.isBlank() ||
+            vehicleModel.isBlank() ||
+            vehicleColor.isBlank() ||
+            plate.isBlank() ||
+            vehicleCondition.isBlank()
+        ) {
+            return Result.failure(IllegalArgumentException("VEHICLE_FIELDS_REQUIRED"))
+        }
+
+        val driverPath = "drivers/$userId"
+        val licensePath = "driver_licenses/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+
+            val cleanDisplayName = driverDisplayName.trim().ifEmpty { licenseName.trim() }.take(80)
+            val cleanPhone = driverPhone.trim().take(20)
+            val cleanLicenseName = licenseName.trim().take(80)
+            val cleanDriverLic = driverLicenseNumber.trim().take(40)
+            val cleanVehicleLic = vehicleLicenseNumber.trim().take(40)
+            val cleanModel = vehicleModel.trim().take(80)
+            val cleanColor = vehicleColor.trim().take(40)
+            val cleanPlate = plate.trim().take(30)
+            val cleanCondition = vehicleCondition.trim().take(40)
+            val cleanType = if (vehicleType in listOf("motorcycle", "economy", "comfort", "taxi")) vehicleType else "economy"
+            val boundedLat = lat.coerceIn(28.0, 32.0)
+            val boundedLng = lng.coerceIn(29.0, 33.0)
+
+            val driverRef = db.collection("drivers").document(uid)
+            val licenseRef = db.collection("driver_licenses").document(uid)
+            val existingDriver = driverRef.get().await()
+            val existingLicense = licenseRef.get().await()
+
+            val batch = db.batch()
+            if (existingDriver.exists()) {
+                batch.update(
+                    driverRef,
+                    mapOf(
+                        "displayName" to cleanDisplayName,
+                        "vehicleModel" to cleanModel,
+                        "vehicleColor" to cleanColor,
+                        "plate" to cleanPlate,
+                        "vehicleCondition" to cleanCondition,
+                        "vehicleType" to cleanType,
+                        "status" to "pending",
+                        "online" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    driverRef,
+                    mapOf(
+                        "driverId" to uid,
+                        "displayName" to cleanDisplayName,
+                        "vehicleModel" to cleanModel,
+                        "vehicleColor" to cleanColor,
+                        "plate" to cleanPlate,
+                        "vehicleCondition" to cleanCondition,
+                        "vehicleType" to cleanType,
+                        "status" to "pending",
+                        "online" to false,
+                        "lat" to boundedLat,
+                        "lng" to boundedLng,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (existingLicense.exists()) {
+                batch.update(
+                    licenseRef,
+                    mapOf(
+                        "phone" to cleanPhone,
+                        "driverName" to cleanDisplayName,
+                        "licenseName" to cleanLicenseName,
+                        "driverLicenseNumber" to cleanDriverLic,
+                        "vehicleLicenseNumber" to cleanVehicleLic,
+                        "vehicleModel" to cleanModel,
+                        "vehicleColor" to cleanColor,
+                        "plate" to cleanPlate,
+                        "vehicleCondition" to cleanCondition,
+                        "vehicleType" to cleanType,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    licenseRef,
+                    mapOf(
+                        "driverId" to uid,
+                        "phone" to cleanPhone,
+                        "driverName" to cleanDisplayName,
+                        "licenseName" to cleanLicenseName,
+                        "driverLicenseNumber" to cleanDriverLic,
+                        "vehicleLicenseNumber" to cleanVehicleLic,
+                        "vehicleModel" to cleanModel,
+                        "vehicleColor" to cleanColor,
+                        "plate" to cleanPlate,
+                        "vehicleCondition" to cleanCondition,
+                        "vehicleType" to cleanType,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$driverPath + $licensePath")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setDriverOnline(userId: String, online: Boolean, lat: Double, lng: Double): Result<Unit> {
+        val path = "drivers/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val docRef = db.collection("drivers").document(uid)
+            val snap = docRef.get().await()
+            val status = snap.getString("status")
+            if (!snap.exists() || status != "approved") {
+                return Result.failure(IllegalStateException("NOT_APPROVED"))
+            }
+            docRef.update(
+                mapOf(
+                    "online" to online,
+                    "lat" to lat.coerceIn(28.0, 32.0),
+                    "lng" to lng.coerceIn(29.0, 33.0),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDriverLocation(userId: String, online: Boolean, lat: Double, lng: Double): Result<Unit> {
+        val path = "drivers/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val docRef = db.collection("drivers").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists() || snap.getString("status") != "approved") {
+                return Result.failure(IllegalStateException("NOT_APPROVED"))
+            }
+            docRef.update(
+                mapOf(
+                    "online" to online,
+                    "lat" to lat.coerceIn(28.0, 32.0),
+                    "lng" to lng.coerceIn(29.0, 33.0),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Ride Lifecycle ---
+
+    suspend fun requestRide(
+        riderId: String,
+        riderName: String,
+        from: FayoumPlace,
+        to: FayoumPlace,
+        tier: VehicleTier
+    ): Result<String> {
+        if (from.id == to.id || (from.lat == to.lat && from.lng == to.lng)) {
+            return Result.failure(IllegalArgumentException("SAME_ORIGIN_DESTINATION"))
+        }
+        var docPath = "rides"
+        return try {
+            val uid = requireUserId()
+            check(uid == riderId) { "Signed-in user mismatch" }
+            val price = FayoumCatalog.calculateRequestFare(from, to, tier).toDouble().coerceIn(1.0, 10000.0)
+            val commission = (((price * FayoumCatalog.COMMISSION_RATE) * 100.0).roundToInt() / 100.0).coerceIn(0.0, 1000.0)
+            val rideRef = db.collection("rides").document()
+            docPath = rideRef.path
+
+            val payload = mapOf(
+                "riderId" to uid,
+                "riderName" to riderName.trim().ifEmpty { "راكب الفيوم" }.take(80),
+                "fromName" to from.nameAr.trim().ifEmpty { "نقطة انطلاق" }.take(120),
+                "toName" to to.nameAr.trim().ifEmpty { "وجهة" }.take(120),
+                "fromLat" to from.lat.coerceIn(28.0, 32.0),
+                "fromLng" to from.lng.coerceIn(29.0, 33.0),
+                "toLat" to to.lat.coerceIn(28.0, 32.0),
+                "toLng" to to.lng.coerceIn(29.0, 33.0),
+                "vehicle" to tier.key,
+                "price" to price,
+                "commission" to commission,
+                "status" to "searching",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            rideRef.set(payload).await()
+            Result.success(rideRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptRide(rideId: String, driverId: String, driverName: String): Result<Unit> {
+        val path = "rides/$rideId"
+        return try {
+            val uid = requireUserId()
+            check(uid == driverId) { "Signed-in user mismatch" }
+            require(rideId.isNotBlank()) { "Ride ID required" }
+
+            val driverSnap = db.collection("drivers").document(uid).get().await()
+            if (!driverSnap.exists() || driverSnap.getString("status") != "approved") {
+                return Result.failure(IllegalStateException("NOT_APPROVED"))
+            }
+            val resolvedDriverName = driverName.trim()
+                .ifEmpty { driverSnap.getString("displayName").orEmpty() }
+                .ifEmpty { "سواق الفيوم" }
+                .take(80)
+
+            val rideRef = db.collection("rides").document(rideId)
+            db.runTransaction { tx ->
+                val rideSnap = tx.get(rideRef)
+                if (!rideSnap.exists() || rideSnap.getString("status") != "searching") {
+                    throw IllegalStateException("ALREADY_ACCEPTED")
+                }
+                tx.update(
+                    rideRef,
+                    mapOf(
+                        "driverId" to uid,
+                        "driverName" to resolvedDriverName,
+                        "status" to "accepted",
+                        "acceptedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.message != "ALREADY_ACCEPTED") {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+            }
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markArrived(rideId: String): Result<Unit> = updateRideProgress(rideId, "arrived", includeFinishedAt = false)
+
+    suspend fun startRide(rideId: String): Result<Unit> = updateRideProgress(rideId, "started", includeFinishedAt = false)
+
+    suspend fun completeRide(rideId: String): Result<Unit> = updateRideProgress(rideId, "completed", includeFinishedAt = true)
+
+    suspend fun cancelRide(rideId: String): Result<Unit> = updateRideProgress(rideId, "cancelled", includeFinishedAt = true)
+
+    private suspend fun updateRideProgress(
+        rideId: String,
+        targetStatus: String,
+        includeFinishedAt: Boolean
+    ): Result<Unit> {
+        val path = "rides/$rideId"
+        return try {
+            requireUserId()
+            require(rideId.isNotBlank()) { "Ride ID required" }
+            val payload = mutableMapOf<String, Any>(
+                "status" to targetStatus,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (includeFinishedAt) {
+                payload["finishedAt"] = FieldValue.serverTimestamp()
+            }
+            db.collection("rides").document(rideId).update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rateRide(rideId: String, rating: Int): Result<Unit> {
+        val path = "rides/$rideId"
+        return try {
+            requireUserId()
+            require(rideId.isNotBlank()) { "Ride ID required" }
+            val clamped = rating.coerceIn(1, 5)
+            db.collection("rides").document(rideId).update(
+                mapOf(
+                    "rating" to clamped,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Admin Actions ---
+
+    suspend fun approveDriver(driverId: String): Result<Unit> = setDriverStatus(driverId, "approved")
+
+    suspend fun suspendDriver(driverId: String): Result<Unit> = setDriverStatus(driverId, "suspended")
+
+    private suspend fun setDriverStatus(driverId: String, status: String): Result<Unit> {
+        val path = "drivers/$driverId"
+        return try {
+            requireUserId()
+            require(driverId.isNotBlank()) { "Driver ID required" }
+            val updates = mutableMapOf<String, Any>(
+                "status" to status,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (status != "approved") {
+                updates["online"] = false
+            }
+            db.collection("drivers").document(driverId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val ADMIN_EMAIL = "hassanqatry6@gmail.com"
+    }
+}

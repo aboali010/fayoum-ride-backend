@@ -1,4 +1,14 @@
-﻿node_modules/
-fayoum.db
+*.iml
+.gradle
+/local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
 .env
-*.log
+*-debug.log

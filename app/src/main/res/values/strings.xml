@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">مشوار الفيوم</string>
+    <string name="app_name_ar">مشوار الفيوم</string>
+    <string name="nav_rider">Rider</string>
+    <string name="nav_driver">Driver</string>
+    <string name="nav_admin">Admin</string>
+    <string name="hero_banner_desc">Al-Fayoum Oasis scenic ride illustration</string>
+    <string name="error_invalid_phone">Please enter a valid 11-digit Egyptian mobile number starting with 01</string>
+    <string name="error_invalid_otp">Invalid or expired OTP code. Please try again.</string>
+    <string name="error_driver_not_approved">Your driver account must be approved by an admin first.</string>
+</resources>

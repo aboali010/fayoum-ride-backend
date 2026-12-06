@@ -1,0 +1,6 @@
+{
+  "name": "مشوار الفيوم",
+  "description": "Ride-hailing application for Al-Fayoum Governorate featuring OTP login, live Haversine fare quotes, interactive oasis landmark map, driver dispatch, and admin approval dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

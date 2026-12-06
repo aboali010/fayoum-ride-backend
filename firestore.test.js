@@ -1,0 +1,357 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const RIDER_UID = "rider_alice_123";
+const DRIVER_UID = "driver_bob_456";
+const OTHER_UID = "other_user_789";
+const ADMIN_UID = "admin_hassan_001";
+const ADMIN_EMAIL = "hassanqatry6@gmail.com";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users cannot read or write any collection", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(RIDER_UID).get());
+  await assertFails(unauthDb.collection("drivers").where("status", "==", "approved").where("online", "==", true).get());
+  await assertFails(unauthDb.collection("driver_licenses").doc(DRIVER_UID).get());
+  await assertFails(unauthDb.collection("rides").where("status", "==", "searching").get());
+});
+
+test("User profile isolation and valid create/update", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    riderDb.collection("users").doc(RIDER_UID).set({
+      userId: RIDER_UID,
+      name: "أحمد راكب",
+      phone: "01012345678",
+      role: "rider",
+      phoneVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Another user cannot read rider PII (phone)
+  await assertFails(otherDb.collection("users").doc(RIDER_UID).get());
+  await assertFails(otherDb.collection("users").get());
+
+  // Rider can query own profile
+  await assertSucceeds(riderDb.collection("users").where("userId", "==", RIDER_UID).get());
+
+  // Rider can update role/name, cannot mutate createdAt or userId
+  await assertSucceeds(
+    riderDb.collection("users").doc(RIDER_UID).update({
+      role: "driver",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    riderDb.collection("users").doc(RIDER_UID).update({
+      userId: OTHER_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Driver registration blocks self-approval and isolates license PII", async () => {
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // Driver cannot create directly as approved
+  await assertFails(
+    driverDb.collection("drivers").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "كابتن علي",
+      vehicleModel: "BYD F3",
+      vehicleColor: "أبيض",
+      plate: "ف ي م 1234",
+      vehicleCondition: "ممتازة",
+      vehicleType: "economy",
+      status: "approved",
+      online: true,
+      lat: 29.3084,
+      lng: 30.8418,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid pending driver + isolated license docs
+  await assertSucceeds(
+    driverDb.collection("drivers").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "كابتن علي",
+      vehicleModel: "BYD F3",
+      vehicleColor: "أبيض",
+      plate: "ف ي م 1234",
+      vehicleCondition: "ممتازة",
+      vehicleType: "economy",
+      status: "pending",
+      online: false,
+      lat: 29.3084,
+      lng: 30.8418,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    driverDb.collection("driver_licenses").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      phone: "01099887766",
+      driverName: "كابتن علي",
+      licenseName: "علي محمود حسن",
+      driverLicenseNumber: "DL-99881",
+      vehicleLicenseNumber: "VL-55441",
+      vehicleModel: "BYD F3",
+      vehicleColor: "أبيض",
+      plate: "ف ي م 1234",
+      vehicleCondition: "ممتازة",
+      vehicleType: "economy",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Rider cannot read driver_licenses PII
+  await assertFails(riderDb.collection("driver_licenses").doc(DRIVER_UID).get());
+  await assertFails(riderDb.collection("driver_licenses").get());
+
+  // Unverified email spoofing as admin fails
+  const spoofAdminDb = testEnv.authenticatedContext("spoof", {
+    email: ADMIN_EMAIL,
+    email_verified: false,
+  }).firestore();
+  await assertFails(spoofAdminDb.collection("driver_licenses").doc(DRIVER_UID).get());
+
+  // Verified admin can read licenses and approve driver
+  await assertSucceeds(adminDb.collection("driver_licenses").doc(DRIVER_UID).get());
+  await assertSucceeds(
+    adminDb.collection("drivers").doc(DRIVER_UID).update({
+      status: "approved",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Approved driver can go online & update GPS location
+  await assertSucceeds(
+    driverDb.collection("drivers").doc(DRIVER_UID).update({
+      online: true,
+      lat: 29.315,
+      lng: 30.850,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Rider can list approved + online drivers only
+  await assertSucceeds(
+    riderDb.collection("drivers").where("status", "==", "approved").where("online", "==", true).get()
+  );
+  await assertFails(riderDb.collection("drivers").get());
+});
+
+test("Ride lifecycle: rider requests, approved driver accepts & completes, rider rates once", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("drivers").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "كابتن علي",
+      vehicleModel: "BYD F3",
+      vehicleColor: "أبيض",
+      plate: "ف ي م 1234",
+      vehicleCondition: "ممتازة",
+      vehicleType: "economy",
+      status: "approved",
+      online: true,
+      lat: 29.3084,
+      lng: 30.8418,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Rider creates searching ride (no driverId, no rating, no id field)
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_001").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد راكب",
+      fromName: "ميدان السواقي",
+      toName: "جامعة الفيوم",
+      fromLat: 29.3084,
+      fromLng: 30.8418,
+      toLat: 29.3204,
+      toLng: 30.8358,
+      vehicle: "economy",
+      price: 20.0,
+      commission: 1.0,
+      status: "searching",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Searching query succeeds for driver; unfiltered list fails
+  await assertSucceeds(driverDb.collection("rides").where("status", "==", "searching").get());
+  await assertFails(driverDb.collection("rides").get());
+
+  // Driver accepts ride
+  await assertSucceeds(
+    driverDb.collection("rides").doc("ride_001").update({
+      driverId: DRIVER_UID,
+      driverName: "كابتن علي",
+      status: "accepted",
+      acceptedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Driver cannot jump straight from accepted -> completed (must go arrived -> started -> completed)
+  await assertFails(
+    driverDb.collection("rides").doc("ride_001").update({
+      status: "completed",
+      finishedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    driverDb.collection("rides").doc("ride_001").update({
+      status: "arrived",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rides").doc("ride_001").update({
+      status: "started",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rides").doc("ride_001").update({
+      status: "completed",
+      finishedAt: new Date(Date.now() - 300),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Rider rates completed ride once
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_001").update({
+      rating: 5,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Second rating rejected
+  await assertFails(
+    riderDb.collection("rides").doc("ride_001").update({
+      rating: 1,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("Vehicle types allow motorcycle and taxi while rejecting deprecated tuktuk", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_moto").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد",
+      fromName: "المحطة",
+      toName: "الجامعة",
+      fromLat: 29.3084,
+      fromLng: 30.8418,
+      toLat: 29.319,
+      toLng: 30.87,
+      vehicle: "motorcycle",
+      price: 15.0,
+      commission: 0.75,
+      status: "searching",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_taxi").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد",
+      fromName: "المحطة",
+      toName: "سنورس",
+      fromLat: 29.3084,
+      fromLng: 30.8418,
+      toLat: 29.4134,
+      toLng: 30.8664,
+      vehicle: "taxi",
+      price: 50.0,
+      commission: 2.5,
+      status: "searching",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    riderDb.collection("rides").doc("ride_tuktuk_invalid").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد",
+      fromName: "المحطة",
+      toName: "الجامعة",
+      fromLat: 29.3084,
+      fromLng: 30.8418,
+      toLat: 29.319,
+      toLng: 30.87,
+      vehicle: "tuktuk",
+      price: 15.0,
+      commission: 0.75,
+      status: "searching",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});

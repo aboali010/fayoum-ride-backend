@@ -1,0 +1,304 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdminEmail() {
+      return isSignedIn() &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email_verified == true &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email == 'hassanqatry6@gmail.com';
+    }
+
+    function isAdmin() {
+      return isAdminEmail() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isApprovedDriver(uid) {
+      return exists(/databases/$(database)/documents/drivers/$(uid)) &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.status == 'approved';
+    }
+
+    function isValidCreateTimestamps(data) {
+      return data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidUpdateTimestamp(data) {
+      return data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() <= 20 &&
+             data.role in ['rider', 'driver'] &&
+             data.phoneVerified is bool;
+    }
+
+    function isValidDriver(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.vehicleModel is string && data.vehicleModel.size() >= 1 && data.vehicleModel.size() <= 80 &&
+             data.vehicleColor is string && data.vehicleColor.size() >= 1 && data.vehicleColor.size() <= 40 &&
+             data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 30 &&
+             data.vehicleCondition is string && data.vehicleCondition.size() >= 1 && data.vehicleCondition.size() <= 40 &&
+             data.vehicleType in ['motorcycle', 'economy', 'comfort', 'taxi'] &&
+             data.status in ['pending', 'approved', 'suspended'] &&
+             data.online is bool &&
+             data.lat is number && data.lat >= 28.0 && data.lat <= 32.0 &&
+             data.lng is number && data.lng >= 29.0 && data.lng <= 33.0;
+    }
+
+    function isValidDriverLicense(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.phone is string && data.phone.size() <= 20 &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 80 &&
+             data.licenseName is string && data.licenseName.size() >= 1 && data.licenseName.size() <= 80 &&
+             data.driverLicenseNumber is string && data.driverLicenseNumber.size() >= 1 && data.driverLicenseNumber.size() <= 40 &&
+             data.vehicleLicenseNumber is string && data.vehicleLicenseNumber.size() >= 1 && data.vehicleLicenseNumber.size() <= 40 &&
+             data.vehicleModel is string && data.vehicleModel.size() >= 1 && data.vehicleModel.size() <= 80 &&
+             data.vehicleColor is string && data.vehicleColor.size() >= 1 && data.vehicleColor.size() <= 40 &&
+             data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 30 &&
+             data.vehicleCondition is string && data.vehicleCondition.size() >= 1 && data.vehicleCondition.size() <= 40 &&
+             data.vehicleType in ['motorcycle', 'economy', 'comfort', 'taxi'];
+    }
+
+    function isValidRide(data) {
+      return data.riderId is string && data.riderId.size() >= 1 && data.riderId.size() <= 128 &&
+             data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 80 &&
+             (!('driverId' in data) || (data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128)) &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 80)) &&
+             data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 120 &&
+             data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 120 &&
+             data.fromLat is number && data.fromLat >= 28.0 && data.fromLat <= 32.0 &&
+             data.fromLng is number && data.fromLng >= 29.0 && data.fromLng <= 33.0 &&
+             data.toLat is number && data.toLat >= 28.0 && data.toLat <= 32.0 &&
+             data.toLng is number && data.toLng >= 29.0 && data.toLng <= 33.0 &&
+             data.vehicle in ['motorcycle', 'economy', 'comfort', 'taxi'] &&
+             data.price is number && data.price > 0 && data.price <= 10000 &&
+             data.commission is number && data.commission >= 0 && data.commission <= 1000 &&
+             data.status in ['searching', 'accepted', 'arrived', 'started', 'completed', 'cancelled'] &&
+             (!('rating' in data) || (data.rating is int && data.rating >= 1 && data.rating <= 5)) &&
+             (!('acceptedAt' in data) || (data.acceptedAt is timestamp && data.acceptedAt <= request.time)) &&
+             (!('finishedAt' in data) || (data.finishedAt is timestamp && data.finishedAt <= request.time));
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminEmail());
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming()) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUpdateTimestamp(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'phoneVerified', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+    }
+
+    match /drivers/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId) && (
+        request.auth.uid == driverId ||
+        isAdmin() ||
+        (resource.data.status == 'approved' && resource.data.online == true)
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.driverId == request.auth.uid ||
+        isAdminEmail() ||
+        (resource.data.status == 'approved' && resource.data.online == true)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(driverId) &&
+                       request.auth.uid == driverId &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().online == false &&
+                       incoming().keys().hasAll(['driverId', 'displayName', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'status', 'online', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['driverId', 'displayName', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'status', 'online', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
+                       isValidDriver(incoming()) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(driverId) &&
+                       isValidDriver(incoming()) &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUpdateTimestamp(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == driverId &&
+                           incoming().status == 'pending' &&
+                           incoming().online == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'status', 'online', 'updatedAt'])
+                         ) ||
+                         (
+                           request.auth.uid == driverId &&
+                           existing().status == 'approved' &&
+                           incoming().status == existing().status &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lat', 'lng', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    match /driver_licenses/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId) && (request.auth.uid == driverId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdminEmail());
+
+      allow create: if isSignedIn() &&
+                       isValidId(driverId) &&
+                       request.auth.uid == driverId &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().keys().hasAll(['driverId', 'phone', 'driverName', 'licenseName', 'driverLicenseNumber', 'vehicleLicenseNumber', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['driverId', 'phone', 'driverName', 'licenseName', 'driverLicenseNumber', 'vehicleLicenseNumber', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'createdAt', 'updatedAt']) &&
+                       isValidDriverLicense(incoming()) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(driverId) &&
+                       isValidDriverLicense(incoming()) &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUpdateTimestamp(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == driverId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'driverName', 'licenseName', 'driverLicenseNumber', 'vehicleLicenseNumber', 'vehicleModel', 'vehicleColor', 'plate', 'vehicleCondition', 'vehicleType', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    match /rides/{rideId} {
+      allow get: if isSignedIn() && isValidId(rideId) && (
+        isAdmin() ||
+        resource.data.riderId == request.auth.uid ||
+        (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
+        resource.data.status == 'searching'
+      );
+
+      allow list: if isSignedIn() && (
+        isAdminEmail() ||
+        resource.data.riderId == request.auth.uid ||
+        (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
+        resource.data.status == 'searching'
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       incoming().riderId == request.auth.uid &&
+                       incoming().status == 'searching' &&
+                       !('driverId' in incoming()) &&
+                       !('driverName' in incoming()) &&
+                       !('rating' in incoming()) &&
+                       !('acceptedAt' in incoming()) &&
+                       !('finishedAt' in incoming()) &&
+                       incoming().keys().hasAll(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidRide(incoming()) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidRide(incoming()) &&
+                       incoming().riderId == existing().riderId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUpdateTimestamp(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().riderId == request.auth.uid &&
+                           existing().status == 'searching' &&
+                           incoming().status == 'cancelled' &&
+                           ('finishedAt' in incoming()) &&
+                           incoming().finishedAt is timestamp &&
+                           incoming().finishedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().riderId == request.auth.uid &&
+                           existing().status == 'completed' &&
+                           !('rating' in existing()) &&
+                           incoming().status == 'completed' &&
+                           ('rating' in incoming()) &&
+                           incoming().rating is int &&
+                           incoming().rating >= 1 &&
+                           incoming().rating <= 5 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().status == 'searching' &&
+                           incoming().status == 'accepted' &&
+                           ('driverId' in incoming()) &&
+                           incoming().driverId == request.auth.uid &&
+                           ('driverName' in incoming()) &&
+                           ('acceptedAt' in incoming()) &&
+                           incoming().acceptedAt is timestamp &&
+                           incoming().acceptedAt <= request.time &&
+                           isApprovedDriver(request.auth.uid) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'status', 'acceptedAt', 'updatedAt'])
+                         ) ||
+                         (
+                           ('driverId' in existing()) &&
+                           existing().driverId == request.auth.uid &&
+                           incoming().driverId == existing().driverId &&
+                           (
+                             (existing().status == 'accepted' && incoming().status == 'arrived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                             (existing().status == 'arrived' && incoming().status == 'started' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
+                           )
+                         )
+                       );
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated rider or driver profile with verified Egyptian WhatsApp phone.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID." },
+        "name": { "type": "string", "description": "Display name." },
+        "phone": { "type": "string", "description": "Verified Egyptian mobile (01xxxxxxxxx) or empty before verification." },
+        "role": { "type": "string", "enum": ["rider", "driver"] },
+        "phoneVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "name", "phone", "role", "phoneVerified", "createdAt", "updatedAt"]
+    },
+    "DriverProfile": {
+      "title": "DriverProfile",
+      "description": "Operational driver dispatch and live GPS location record.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "vehicleColor": { "type": "string" },
+        "plate": { "type": "string" },
+        "vehicleCondition": { "type": "string" },
+        "vehicleType": { "type": "string", "enum": ["motorcycle", "economy", "comfort", "taxi"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "suspended"] },
+        "online": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "displayName", "vehicleModel", "vehicleColor", "plate", "vehicleCondition", "vehicleType", "status", "online", "lat", "lng", "createdAt", "updatedAt"]
+    },
+    "DriverLicense": {
+      "title": "DriverLicense",
+      "description": "PII-isolated driver license and vehicle registration documents readable only by owner and admin.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "phone": { "type": "string" },
+        "driverName": { "type": "string" },
+        "licenseName": { "type": "string" },
+        "driverLicenseNumber": { "type": "string" },
+        "vehicleLicenseNumber": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "vehicleColor": { "type": "string" },
+        "plate": { "type": "string" },
+        "vehicleCondition": { "type": "string" },
+        "vehicleType": { "type": "string", "enum": ["motorcycle", "economy", "comfort", "taxi"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "phone", "driverName", "licenseName", "driverLicenseNumber", "vehicleLicenseNumber", "vehicleModel", "vehicleColor", "plate", "vehicleCondition", "vehicleType", "createdAt", "updatedAt"]
+    },
+    "Ride": {
+      "title": "Ride",
+      "description": "Al-Fayoum ride request and lifecycle state synced across riders, drivers, and admin.",
+      "type": "object",
+      "properties": {
+        "riderId": { "type": "string" },
+        "riderName": { "type": "string" },
+        "driverId": { "type": "string" },
+        "driverName": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toName": { "type": "string" },
+        "fromLat": { "type": "number" },
+        "fromLng": { "type": "number" },
+        "toLat": { "type": "number" },
+        "toLng": { "type": "number" },
+        "vehicle": { "type": "string", "enum": ["motorcycle", "economy", "comfort", "taxi"] },
+        "price": { "type": "number" },
+        "commission": { "type": "number" },
+        "status": { "type": "string", "enum": ["searching", "accepted", "arrived", "started", "completed", "cancelled"] },
+        "rating": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "finishedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["riderId", "riderName", "fromName", "toName", "fromLat", "fromLng", "toLat", "toLng", "vehicle", "price", "commission", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles keyed by Firebase Auth UID."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverProfile" },
+      "description": "Operational driver profiles and live GPS coordinates."
+    },
+    "/driver_licenses/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverLicense" },
+      "description": "Protected driver license and phone records accessible only to owner and admin."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/Ride" },
+      "description": "Shared multi-user ride dispatch documents."
+    }
+  }
+}
