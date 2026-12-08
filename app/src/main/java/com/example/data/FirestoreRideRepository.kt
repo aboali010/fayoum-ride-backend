@@ -124,7 +124,12 @@ class FirestoreRideRepository(
                 .whereEqualTo("online", true)
                 .snapshots()
                 .map { qs ->
+                    val now = System.currentTimeMillis()
                     qs.toObjects(DriverProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { driver ->
+                            val heartbeat = driver.lastLocationAt?.toDate()?.time ?: 0L
+                            heartbeat in (now - 90_000L)..now
+                        }
                 }
                 .wrapFirestoreErrors(OperationType.LIST, "drivers", uid)
         )
