@@ -106,6 +106,7 @@ fun DriverScreen(
     onMarkArrived: (String) -> Unit,
     onStartRide: (String) -> Unit,
     onCompleteRide: (String) -> Unit,
+    onCancelRide: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -512,6 +513,17 @@ fun DriverScreen(
                                         .testTag("complete_ride_button")
                                 ) {
                                     Text(strings.completeRide)
+                                }
+                            }
+                            if (activeTrip.status in listOf("accepted", "arrived")) {
+                                OutlinedButton(
+                                    onClick = { onCancelRide(activeTrip.id) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("driver_cancel_ride_button")
+                                ) {
+                                    Text(strings.cancelRide)
                                 }
                             }
                         }
