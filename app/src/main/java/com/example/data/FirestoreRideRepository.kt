@@ -699,6 +699,78 @@ class FirestoreRideRepository(
         }
     }
 
+    // --- Support tickets ---
+
+    suspend fun submitSupportTicket(
+        userId: String,
+        userName: String,
+        userRole: String,
+        subject: String,
+        message: String
+    ): Result<String> {
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val cleanSubject = subject.trim().take(100)
+            val cleanMessage = message.trim().take(2000)
+            require(cleanSubject.length >= 4 && cleanMessage.length >= 10) {
+                "SUPPORT_FIELDS_INVALID"
+            }
+            require(userRole in listOf("rider", "driver")) { "INVALID_ROLE" }
+            val ref = db.collection("support_tickets").document()
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "userName" to userName.trim().take(80),
+                    "userRole" to userRole,
+                    "subject" to cleanSubject,
+                    "message" to cleanMessage,
+                    "status" to "open",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "support_tickets")
+            Result.failure(e)
+        }
+    }
+
+    fun observeSupportTickets(): Flow<List<SupportTicketFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("support_tickets")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(SupportTicketFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "support_tickets", uid)
+        )
+    }
+
+    suspend fun resolveSupportTicket(ticketId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            require(ticketId.isNotBlank())
+            db.collection("support_tickets").document(ticketId).update(
+                mapOf(
+                    "status" to "resolved",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "support_tickets/$ticketId")
+            Result.failure(e)
+        }
+    }
+
     // --- Admin Actions ---
 
     suspend fun approveDriver(driverId: String): Result<Unit> = setDriverStatus(driverId, "approved")
