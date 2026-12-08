@@ -10,7 +10,6 @@ navigationCompose = "2.9.0"
 room = "2.7.1"
 kotlinxSerializationJson = "1.8.1"
 coroutines = "1.10.2"
-secretsGradlePlugin = "2.0.1"
 googleServices = "4.4.2"
 firebaseBom = "34.1.0"
 credentials = "1.5.0"
@@ -50,5 +49,4 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
-secrets = { id = "com.google.android.libraries.mapsplatform.secrets-gradle-plugin", version.ref = "secretsGradlePlugin" }
 google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
