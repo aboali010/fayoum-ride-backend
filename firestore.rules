@@ -254,14 +254,9 @@ service cloud.firestore {
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
                        !exists(/databases/$(database)/documents/active_rides/$(ownerId)) &&
-                       (
-                         (incoming().role == 'rider' &&
-                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.riderId == ownerId &&
-                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'searching') ||
-                         (incoming().role == 'driver' &&
-                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId == ownerId &&
-                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted')
-                       );
+                       incoming().role == 'driver' &&
+                       getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId == ownerId &&
+                       getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted';
       allow update: if false;
       allow delete: if isSignedIn() &&
                        resource.data.ownerId == request.auth.uid &&
@@ -286,9 +281,6 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(rideId) &&
                        incoming().riderId == request.auth.uid &&
-                       !exists(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
-                       getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.rideId == rideId &&
-                       getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.role == 'rider' &&
                        incoming().status == 'searching' &&
                        !('driverId' in incoming()) &&
                        !('driverName' in incoming()) &&
@@ -317,7 +309,6 @@ service cloud.firestore {
                            ('finishedAt' in incoming()) &&
                            incoming().finishedAt is timestamp &&
                            incoming().finishedAt <= request.time &&
-                           !existsAfter(/databases/$(database)/documents/active_rides/$(existing().riderId)) &&
                            !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])
                          ) ||
@@ -356,7 +347,7 @@ service cloud.firestore {
                            (
                              (existing().status == 'accepted' && incoming().status == 'arrived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
                              (existing().status == 'arrived' && incoming().status == 'started' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(existing().riderId)) && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
+                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
                            )
                          )
                        );
