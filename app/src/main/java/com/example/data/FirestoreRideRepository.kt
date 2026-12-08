@@ -545,23 +545,7 @@ class FirestoreRideRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            val activeRideRef = db.collection("active_rides").document(uid)
-            db.runTransaction { tx ->
-                val activeRide = tx.get(activeRideRef)
-                if (activeRide.exists()) {
-                    throw IllegalStateException("ACTIVE_RIDE_EXISTS")
-                }
-                tx.set(rideRef, payload)
-                tx.set(
-                    activeRideRef,
-                    mapOf(
-                        "ownerId" to uid,
-                        "rideId" to rideRef.id,
-                        "role" to "rider",
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
+            rideRef.set(payload).await()
             Result.success(rideRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -666,12 +650,8 @@ class FirestoreRideRepository(
             db.runTransaction { tx ->
                 val rideSnap = tx.get(rideRef)
                 if (!rideSnap.exists()) throw IllegalStateException("RIDE_NOT_FOUND")
-                val riderId = rideSnap.getString("riderId")
-                    ?: throw IllegalStateException("RIDE_INVALID")
                 val driverId = rideSnap.getString("driverId")
-                val riderLock = db.collection("active_rides").document(riderId)
                 val driverLock = driverId?.let { db.collection("active_rides").document(it) }
-                val riderLockSnap = tx.get(riderLock)
                 val driverLockSnap = driverLock?.let { tx.get(it) }
 
                 val payload = mutableMapOf<String, Any>(
@@ -683,7 +663,6 @@ class FirestoreRideRepository(
                 }
                 tx.update(rideRef, payload)
                 if (includeFinishedAt) {
-                    if (riderLockSnap.exists()) tx.delete(riderLock)
                     if (driverLock != null && driverLockSnap?.exists() == true) tx.delete(driverLock)
                 }
             }.await()
