@@ -145,6 +145,13 @@ fun DriverScreen(
         }
     }
 
+    val nearbySearchingRides = searchingRides.filter { ride ->
+        val lat = driverProfile?.lat ?: state.driverHubPlace.lat
+        val lng = driverProfile?.lng ?: state.driverHubPlace.lng
+        FayoumCatalog.haversineKm(lat, lng, ride.fromLat, ride.fromLng) <=
+            FayoumCatalog.DRIVER_DISPATCH_RADIUS_KM
+    }
+
     val activeTrip = driverRides.firstOrNull {
         it.status in listOf("accepted", "arrived", "started")
     }
@@ -520,7 +527,7 @@ fun DriverScreen(
                 )
             }
 
-            if (searchingRides.isEmpty()) {
+            if (nearbySearchingRides.isEmpty()) {
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -536,7 +543,7 @@ fun DriverScreen(
                     }
                 }
             } else {
-                items(searchingRides, key = { it.id }) { ride ->
+                items(nearbySearchingRides, key = { it.id }) { ride ->
                     val distToPickup = FayoumCatalog.haversineKm(
                         driverProfile?.lat ?: state.driverHubPlace.lat,
                         driverProfile?.lng ?: state.driverHubPlace.lng,
