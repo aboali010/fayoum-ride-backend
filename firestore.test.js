@@ -13,6 +13,35 @@ const DRIVER_UID = "driver_bob_456";
 const OTHER_UID = "other_user_789";
 const ADMIN_UID = "admin_hassan_001";
 const ADMIN_EMAIL = "hassanqatry6@gmail.com";
+async function acceptRideWithDriverLock(db, rideId, driverId, driverName, acceptedAt) {
+  const batch = db.batch();
+  batch.update(db.collection("rides").doc(rideId), {
+    driverId,
+    driverName,
+    status: "accepted",
+    acceptedAt,
+    updatedAt: acceptedAt,
+  });
+  batch.set(db.collection("active_rides").doc(driverId), {
+    ownerId: driverId,
+    rideId,
+    role: "driver",
+    createdAt: acceptedAt,
+  });
+  return batch.commit();
+}
+
+async function completeRideAndReleaseDriverLock(db, rideId, driverId, finishedAt) {
+  const batch = db.batch();
+  batch.update(db.collection("rides").doc(rideId), {
+    status: "completed",
+    finishedAt,
+    updatedAt: finishedAt,
+  });
+  batch.delete(db.collection("active_rides").doc(driverId));
+  return batch.commit();
+}
+
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -130,6 +159,7 @@ test("Driver registration blocks self-approval and isolates license PII", async 
       online: true,
       lat: 29.3084,
       lng: 30.8418,
+      lastLocationAt: now,
       createdAt: now,
       updatedAt: now,
     })
@@ -198,6 +228,7 @@ test("Driver registration blocks self-approval and isolates license PII", async 
       online: true,
       lat: 29.315,
       lng: 30.850,
+      lastLocationAt: new Date(Date.now() - 500),
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -262,13 +293,13 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
 
   // Driver accepts ride
   await assertSucceeds(
-    driverDb.collection("rides").doc("ride_001").update({
-      driverId: DRIVER_UID,
-      driverName: "كابتن علي",
-      status: "accepted",
-      acceptedAt: new Date(Date.now() - 1000),
-      updatedAt: new Date(Date.now() - 1000),
-    })
+    acceptRideWithDriverLock(
+      driverDb,
+      "ride_001",
+      DRIVER_UID,
+      "كابتن علي",
+      new Date(Date.now() - 1000)
+    )
   );
 
   // Driver cannot jump straight from accepted -> completed (must go arrived -> started -> completed)
@@ -293,11 +324,12 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
     })
   );
   await assertSucceeds(
-    driverDb.collection("rides").doc("ride_001").update({
-      status: "completed",
-      finishedAt: new Date(Date.now() - 300),
-      updatedAt: new Date(Date.now() - 300),
-    })
+    completeRideAndReleaseDriverLock(
+      driverDb,
+      "ride_001",
+      DRIVER_UID,
+      new Date(Date.now() - 300)
+    )
   );
 
   // Rider rates completed ride once
