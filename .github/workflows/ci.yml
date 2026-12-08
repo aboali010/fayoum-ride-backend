@@ -74,6 +74,13 @@ jobs:
           JSON
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fayoum-ride-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
   firestore-rules:
     name: Firestore security rules tests
