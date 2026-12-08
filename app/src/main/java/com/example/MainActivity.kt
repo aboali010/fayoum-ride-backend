@@ -516,7 +516,8 @@ private fun AuthenticatedFayoumApp(
                                             onAcceptRide = { rideId -> viewModel.acceptRide(rideId, activeUser.name) },
                                             onMarkArrived = viewModel::markRideArrived,
                                             onStartRide = viewModel::startRide,
-                                            onCompleteRide = viewModel::completeRide
+                                            onCompleteRide = viewModel::completeRide,
+                                            onCancelRide = viewModel::cancelRide
                                         )
 
                                         MainTab.ADMIN -> if (isAdminUser) {
