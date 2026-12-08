@@ -51,3 +51,8 @@ The following cannot honestly be claimed as complete with the current client-onl
 - Keep service-account keys, signing keys, OAuth secrets and private provider credentials out of Git.
 - Do not put privileged credentials in the Android app.
 - Review data retention and delete driver identity documents when no longer legally or operationally required.
+
+
+## Launch readiness and publication plan
+
+See [the Arabic launch checklist](docs/LAUNCH_READINESS_AR.md) for the legal/compliance blockers, store fees, payment options, competitor desk research, install steps, and the staged marketing plan. The app remains a test build until those items are closed.
