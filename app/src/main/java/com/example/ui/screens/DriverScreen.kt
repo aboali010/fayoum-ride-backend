@@ -876,6 +876,10 @@ fun DriverScreen(
             }
 
             item {
+                ColloquialDictionaryCard(isArabic = state.isArabic)
+            }
+
+            item {
                 SupportTicketCard(
                     isArabic = state.isArabic,
                     feedback = supportFeedback,
