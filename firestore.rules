@@ -39,6 +39,11 @@ service cloud.firestore {
              get(/databases/$(database)/documents/drivers/$(uid)).data.status == 'approved';
     }
 
+    function isOnlineApprovedDriver(uid) {
+      return isApprovedDriver(uid) &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.online == true;
+    }
+
     function isValidCreateTimestamps(data) {
       return data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -113,7 +118,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminEmail());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
@@ -122,6 +127,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming()) &&
+                       incoming().phoneVerified == false &&
                        isValidCreateTimestamps(incoming());
 
       allow update: if isSignedIn() &&
@@ -132,7 +138,9 @@ service cloud.firestore {
                        isValidUpdateTimestamp(incoming()) &&
                        (
                          isAdmin() ||
-                         (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'phoneVerified', 'updatedAt']))
+                         (request.auth.uid == userId &&
+                          incoming().phoneVerified == existing().phoneVerified &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'updatedAt']))
                        );
 
       allow delete: if false;
@@ -189,7 +197,7 @@ service cloud.firestore {
 
     match /driver_licenses/{driverId} {
       allow get: if isSignedIn() && isValidId(driverId) && (request.auth.uid == driverId || isAdmin());
-      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdminEmail());
+      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(driverId) &&
@@ -222,14 +230,14 @@ service cloud.firestore {
         isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        resource.data.status == 'searching'
+        (resource.data.status == 'searching' && isOnlineApprovedDriver(request.auth.uid))
       );
 
       allow list: if isSignedIn() && (
-        isAdminEmail() ||
+        isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        resource.data.status == 'searching'
+        (resource.data.status == 'searching' && isOnlineApprovedDriver(request.auth.uid))
       );
 
       allow create: if isSignedIn() &&
@@ -244,6 +252,8 @@ service cloud.firestore {
                        incoming().keys().hasAll(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
                        isValidRide(incoming()) &&
+                       incoming().commission >= incoming().price * 0.05 - 0.01 &&
+                       incoming().commission <= incoming().price * 0.05 + 0.01 &&
                        isValidCreateTimestamps(incoming());
 
       allow update: if isSignedIn() &&
@@ -283,7 +293,8 @@ service cloud.firestore {
                            ('acceptedAt' in incoming()) &&
                            incoming().acceptedAt is timestamp &&
                            incoming().acceptedAt <= request.time &&
-                           isApprovedDriver(request.auth.uid) &&
+                           isOnlineApprovedDriver(request.auth.uid) &&
+                           get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.vehicleType == incoming().vehicle &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'status', 'acceptedAt', 'updatedAt'])
                          ) ||
                          (
