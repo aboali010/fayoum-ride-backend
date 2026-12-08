@@ -44,6 +44,22 @@ service cloud.firestore {
              get(/databases/$(database)/documents/drivers/$(uid)).data.online == true;
     }
 
+    function hasFreshDriverLocation(uid) {
+      return isOnlineApprovedDriver(uid) &&
+             ('lastLocationAt' in get(/databases/$(database)/documents/drivers/$(uid)).data) &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt is timestamp &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt <= request.time &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt > request.time - duration.value(90, 's');
+    }
+
+    // Local planar approximation for Fayoum; acceptance is denied beyond 6 km.
+    function isWithinDispatchRadius(uid, ride) {
+      let driver = get(/databases/$(database)/documents/drivers/$(uid)).data;
+      let dx = (driver.lng - ride.fromLng) * 96.0;
+      let dy = (driver.lat - ride.fromLat) * 111.0;
+      return dx * dx + dy * dy <= 36.0;
+    }
+
     function isValidCreateTimestamps(data) {
       return data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -74,7 +90,8 @@ service cloud.firestore {
              data.status in ['pending', 'approved', 'suspended'] &&
              data.online is bool &&
              data.lat is number && data.lat >= 28.0 && data.lat <= 32.0 &&
-             data.lng is number && data.lng >= 29.0 && data.lng <= 33.0;
+             data.lng is number && data.lng >= 29.0 && data.lng <= 33.0 &&
+             (!('lastLocationAt' in data) || data.lastLocationAt is timestamp);
     }
 
     function isValidDriverLicense(data) {
@@ -188,7 +205,7 @@ service cloud.firestore {
                            request.auth.uid == driverId &&
                            existing().status == 'approved' &&
                            incoming().status == existing().status &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lat', 'lng', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lat', 'lng', 'lastLocationAt', 'updatedAt'])
                          )
                        );
 
@@ -293,7 +310,8 @@ service cloud.firestore {
                            ('acceptedAt' in incoming()) &&
                            incoming().acceptedAt is timestamp &&
                            incoming().acceptedAt <= request.time &&
-                           isOnlineApprovedDriver(request.auth.uid) &&
+                           hasFreshDriverLocation(request.auth.uid) &&
+                           isWithinDispatchRadius(request.auth.uid, incoming()) &&
                            get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.vehicleType == incoming().vehicle &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'status', 'acceptedAt', 'updatedAt'])
                          ) ||
