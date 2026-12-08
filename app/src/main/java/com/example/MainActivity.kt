@@ -539,7 +539,9 @@ private fun AuthenticatedFayoumApp(
                                                 stats = adminStats,
                                                 onSelectFilter = viewModel::setAdminFilter,
                                                 onApproveDriver = viewModel::approveDriver,
-                                                onSuspendDriver = viewModel::suspendDriver
+                                                onSuspendDriver = viewModel::suspendDriver,
+                                                supportTickets = supportTickets,
+                                                onResolveSupportTicket = viewModel::resolveSupportTicket
                                             )
                                         }
                                     }
