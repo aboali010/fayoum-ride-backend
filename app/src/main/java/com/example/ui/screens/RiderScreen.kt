@@ -616,7 +616,7 @@ private fun ActiveRiderTripCard(
                 text = statusText,
                 style = MaterialTheme.typography.bodyMedium
             )
-            if (ride.status == "searching") {
+            if (ride.status in listOf("searching", "accepted", "arrived")) {
                 OutlinedButton(
                     onClick = onCancel,
                     modifier = Modifier.fillMaxWidth()
