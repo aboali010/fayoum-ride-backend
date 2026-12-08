@@ -19,19 +19,15 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 class FirestoreRideRepository(
     private val db: FirebaseFirestore,
-    private val otpDao: OtpDao,
-    private val akedlyOtpService: AkedlyOtpService = AkedlyOtpService(),
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        otpDao = FayoumDatabase.getInstance(context.applicationContext).otpDao()
+        )
     )
 
     private fun requireUserId(): String {
@@ -232,73 +228,6 @@ class FirestoreRideRepository(
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .wrapFirestoreErrors(OperationType.LIST, "rides", uid)
-        )
-    }
-
-    // --- WhatsApp OTP verification (local transaction record + Akedly) ---
-
-    suspend fun requestOtp(phone: String): Result<String> {
-        val cleanPhone = phone.trim()
-        if (!FayoumCatalog.isValidEgyptianPhone(cleanPhone)) {
-            return Result.failure(IllegalArgumentException("INVALID_PHONE"))
-        }
-        val sendResult = akedlyOtpService.sendWhatsAppOtp(cleanPhone)
-        val transactionReqID = sendResult.getOrElse { return Result.failure(it) }
-        val expiresAt = System.currentTimeMillis() + 5 * 60_000L
-        otpDao.upsert(OtpEntity(phone = cleanPhone, code = transactionReqID, expires = expiresAt, tries = 0))
-        return Result.success(cleanPhone)
-    }
-
-    suspend fun requestLocalTestOtp(phone: String): Result<String> {
-        val cleanPhone = phone.trim()
-        if (!FayoumCatalog.isValidEgyptianPhone(cleanPhone)) {
-            return Result.failure(IllegalArgumentException("INVALID_PHONE"))
-        }
-        val localCode = Random.nextInt(1000, 9999).toString()
-        val expiresAt = System.currentTimeMillis() + 5 * 60_000L
-        otpDao.upsert(OtpEntity(phone = cleanPhone, code = "LOCAL:$localCode", expires = expiresAt, tries = 0))
-        return Result.success(localCode)
-    }
-
-    suspend fun verifyOtpAndSaveUserProfile(
-        userId: String,
-        phone: String,
-        code: String,
-        name: String,
-        role: String
-    ): Result<UserProfileFs> {
-        val cleanPhone = phone.trim()
-        val cleanCode = code.trim()
-        val record = otpDao.getByPhone(cleanPhone)
-        if (record == null || record.expires < System.currentTimeMillis()) {
-            return Result.failure(IllegalStateException("OTP_EXPIRED"))
-        }
-        if (record.code.startsWith("LOCAL:")) {
-            val expected = record.code.removePrefix("LOCAL:")
-            if (cleanCode != expected) {
-                otpDao.incrementTries(cleanPhone)
-                return Result.failure(IllegalArgumentException("OTP_MISMATCH"))
-            }
-        } else {
-            val verifyResult = akedlyOtpService.verifyWhatsAppOtp(
-                transactionReqID = record.code,
-                otpCode = cleanCode
-            )
-            if (verifyResult.isFailure) {
-                val err = verifyResult.exceptionOrNull()
-                if (err is IllegalArgumentException && err.message == "OTP_MISMATCH") {
-                    otpDao.incrementTries(cleanPhone)
-                }
-                return Result.failure(err ?: IllegalStateException("OTP_VERIFY_FAILED"))
-            }
-        }
-        otpDao.deleteByPhone(cleanPhone)
-
-        return saveVerifiedUserProfile(
-            userId = userId,
-            name = name,
-            phone = cleanPhone,
-            role = role
         )
     }
 
