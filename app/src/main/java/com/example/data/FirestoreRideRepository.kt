@@ -647,7 +647,7 @@ class FirestoreRideRepository(
     ): Result<Unit> {
         val path = "rides/$rideId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             require(rideId.isNotBlank()) { "Ride ID required" }
             val rideRef = db.collection("rides").document(rideId)
             db.runTransaction { tx ->
@@ -655,7 +655,8 @@ class FirestoreRideRepository(
                 if (!rideSnap.exists()) throw IllegalStateException("RIDE_NOT_FOUND")
                 val driverId = rideSnap.getString("driverId")
                 val driverLock = driverId?.let { db.collection("active_rides").document(it) }
-                val driverLockSnap = driverLock?.let { tx.get(it) }
+                // A rider may cancel an assigned trip but cannot read the driver's private lock.
+                val driverLockSnap = if (driverLock != null && driverId == uid) tx.get(driverLock) else null
 
                 val payload = mutableMapOf<String, Any>(
                     "status" to targetStatus,
@@ -666,7 +667,9 @@ class FirestoreRideRepository(
                 }
                 tx.update(rideRef, payload)
                 if (includeFinishedAt) {
-                    if (driverLock != null && driverLockSnap?.exists() == true) tx.delete(driverLock)
+                    if (driverLock != null && (driverId != uid || driverLockSnap?.exists() == true)) {
+                        tx.delete(driverLock)
+                    }
                 }
             }.await()
             Result.success(Unit)
