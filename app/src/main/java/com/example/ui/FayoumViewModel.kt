@@ -678,7 +678,9 @@ class FayoumViewModel(
                 _uiState.update { it.copy(driverFeedback = msg) }
             }.onFailure { err ->
                 val msg = when (err.message) {
-                    "NOT_APPROVED" -> if (state.isArabic) "لازم يتم الموافقة عليك الأول" else "Driver approval required first."
+                    "NOT_APPROVED" -> if (state.isArabic) "لازم يتم الموافقة عليك وتكون أونلاين الأول" else "Driver approval and online status are required."
+                    "LOCATION_STALE" -> if (state.isArabic) "موقعك مش محدث. افتح GPS وانتظر تحديث موقعك." else "Your GPS location is stale. Enable GPS and wait for an update."
+                    "OUT_OF_RANGE" -> if (state.isArabic) "الراكب خارج نطاقك الحالي (6 كم)" else "Pickup is outside your 6 km dispatch radius."
                     else -> if (state.isArabic) "الرحلة دي اتقبلت خلاص" else "This ride was already accepted."
                 }
                 _uiState.update { it.copy(driverFeedback = msg) }
