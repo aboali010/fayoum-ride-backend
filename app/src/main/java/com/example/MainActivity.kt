@@ -248,7 +248,7 @@ private fun AuthenticatedFayoumApp(
 
             is FsUiState.Success -> {
                 val activeUser = resolved.data
-                if (activeUser == null || !activeUser.phoneVerified) {
+                if (activeUser == null) {
                     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->
                         WhatsappVerificationScreen(
                             googleEmail = firebaseUser.email,
@@ -264,6 +264,7 @@ private fun AuthenticatedFayoumApp(
                             onOtpChange = viewModel::updateOtpInput,
                             onVerifyOtp = viewModel::verifyOtp,
                             onBackToPhone = viewModel::cancelOtpStep,
+                            onSaveProfile = viewModel::saveGoogleProfile,
                             modifier = Modifier.padding(innerPadding)
                         )
                     }
