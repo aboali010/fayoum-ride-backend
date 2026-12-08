@@ -1,44 +1,53 @@
 # Fayoum Ride (مشوار الفيوم)
 
-Native Android ride-hailing app built with Kotlin, Jetpack Compose, Firebase Authentication and Cloud Firestore.
+Android ride-hailing app built with Kotlin, Jetpack Compose, Firebase Authentication and Cloud Firestore.
 
-## Current app features
+## Existing app features retained
 
-- Google Sign-In authentication.
-- Free profile setup after Google sign-in; name and account type are required, Egyptian phone number is optional.
-- No WhatsApp/SMS OTP is required by the onboarding flow. A phone number entered in the profile is **not** considered verified.
-- Rider booking, fare estimates, vehicle categories, ride lifecycle and ratings.
-- Driver registration, vehicle/license information, admin approval, online presence, ride offers and earnings summary.
-- Admin dashboard, Arabic/English UI and Fayoum landmark map.
+- Google Sign-In and free profile setup without WhatsApp/SMS OTP.
+- Optional phone number; a phone entered without verification is never marked verified.
+- Rider booking, vehicle categories, fare estimates, ride status, cancellation before trip start and ratings.
+- Driver registration, license details, admin approval, online presence, ride offers and earnings summary.
+- Admin dashboard, Arabic/English UI and the Fayoum landmark map.
 
-## Security changes
+## Security and operations implemented in this branch
 
-- Firestore rules deny access by default.
+- Firestore rules deny access by default and protect user, driver-license and support-ticket data.
 - Users cannot mark their own phone number as verified.
-- Only approved, online drivers can query open ride offers.
-- Ride acceptance requires an approved, online driver and a matching vehicle category.
-- Driver license data remains restricted to its owner and administrators.
-- Ride commission is constrained to the configured 5% rate in Firestore rules.
-- Admin authorization is checked through verified admin identity or the protected `admins/{uid}` collection.
+- Only approved online drivers with a recent GPS heartbeat can read ride offers.
+- Ride acceptance checks vehicle category, a recent GPS heartbeat and a six-kilometre pickup radius.
+- The six-kilometre gate is checked again by Firestore rules using a local planar approximation suitable for the Fayoum area.
+- An atomic Firestore lock prevents a driver from accepting a second active ride. The lock is released in the same transaction that completes or cancels the trip.
+- Drivers share GPS while online through an Android location foreground service with an ongoing notification. The service stops on sign-out/offline and publishes a heartbeat about once per minute.
+- Stale driver locations are hidden from rider availability and cannot be used to accept a trip.
+- Riders and drivers can submit support tickets; only administrators can read the complete queue and resolve tickets.
+- Riders and assigned drivers can cancel a trip before it starts; started trips cannot be cancelled through this flow.
+- GitHub Actions checks Firestore rules and compiles a debug APK. The build job uses an ephemeral placeholder Firebase config only to validate compilation; it is not a working Firebase configuration.
 
-## Free-tier / no paid-provider dependency
+## No-cost design and important limits
 
-The standard onboarding path uses Google Sign-In and does not call Akedly, SMS or WhatsApp OTP services. The Android app's local fare estimate and map do not require a paid routing provider.
+The default sign-in flow does not call Akedly, SMS or WhatsApp providers. Local fare estimates and the existing canvas map do not require a paid maps API. Firestore, Firebase Authentication, GitHub Actions and FCM have quotas or plan requirements; free use is limited, not unlimited. Do not enable billing or paid APIs unless you explicitly decide to.
 
-Firebase and Google services still have quotas, billing policies and account-level configuration requirements. Free use is not an unlimited-cost guarantee: keep the Firebase project on an eligible no-cost plan, monitor usage, and do not enable paid billing or paid APIs unless you intentionally choose to. Firestore may stop serving requests when free quotas are exhausted.
+## Not yet production-complete
 
-## Important production limitations
+The following cannot honestly be claimed as complete with the current client-only Firebase architecture and a strict zero-payment requirement:
 
-This repository is not yet a complete Uber/DiDi-scale production service. Before public launch, add and verify server-authoritative ride pricing and dispatch, atomic one-active-ride constraints, abuse/rate limiting, driver document upload and review, location freshness/expiry, background location tracking with explicit consent, real road routing and ETA, push notifications, support/disputes, cancellation policy, privacy/data retention, monitoring and automated Android/Firebase emulator tests.
+1. **Server-authoritative fare and dispatch:** the current fare is still calculated by the Android client. Firestore rules check bounds and the 5% commission relationship, but cannot independently reproduce the full Haversine/time-based fare formula. A trusted server is required to prevent modified clients from changing prices.
+2. **Anti-spoof location:** the foreground service reports device GPS and Firestore checks heartbeat freshness and approximate distance. A modified client can still forge location; a trusted server and device integrity attestation are required for strong anti-fraud.
+3. **Real road maps and ETA:** the canvas map and Haversine estimate are not road routing. No public routing/tile server is embedded as a production dependency because public demo endpoints do not provide a dependable commercial SLA.
+4. **Driver document images:** license numbers and details are stored with restricted Firestore access, but secure image upload/review storage is not configured. Firebase Storage availability and billing requirements depend on the Firebase project and bucket plan.
+5. **Remote push notifications:** Firestore real-time listeners update the app while connected. Sending reliable push notifications after the app is closed requires a trusted message sender/backend.
+6. **Production monitoring and abuse controls:** CI and rules tests are present, but Crashlytics/App Check configuration, server-side rate limiting, operational alerting and a security review on the live Firebase project remain necessary.
 
-The canvas map and Haversine-based fare calculation are estimates, not turn-by-turn road navigation or guaranteed route distances. The 6 km dispatch radius must be enforced by trusted server logic before treating it as a production guarantee.
+## Build and verification
 
-## Local verification
+- Android build: `./gradlew assembleDebug --no-daemon`.
+- Firestore rules tests: `npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"`.
+- GitHub Actions uses a temporary dummy `google-services.json` only for compile-time resource generation. The real Firebase project file must be supplied locally and must not be committed if it contains project-specific configuration that the owner does not want public.
+- A green CI build proves compilation only; it does not prove that Google Sign-In, Firestore access, background location or Play Store policy configuration work on a real device.
 
-Use the repository's Gradle wrapper to build the Android app. Firestore rules tests require Node.js dependencies and a running Firestore emulator on the configured host/port. Tests have not been claimed as passing unless they are actually run in CI or locally.
+## Configuration and privacy
 
-## Configuration
-
-- Keep `.env`, Firebase service configuration, signing keys and all private credentials out of Git.
-- Never put provider secrets in Android `BuildConfig` or any client application.
-- Use only public Firebase client configuration in the Android app; enforce access through Firebase Authentication and Firestore Security Rules.
+- Keep service-account keys, signing keys, OAuth secrets and private provider credentials out of Git.
+- Do not put privileged credentials in the Android app.
+- Review data retention and delete driver identity documents when no longer legally or operationally required.
