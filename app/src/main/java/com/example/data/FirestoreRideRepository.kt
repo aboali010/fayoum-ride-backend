@@ -328,7 +328,7 @@ class FirestoreRideRepository(
                         "name" to sanitizedName,
                         "phone" to cleanPhone,
                         "role" to normalizedRole,
-                        "phoneVerified" to false,
+                        "phoneVerified" to (existing.getBoolean("phoneVerified") ?: false),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
