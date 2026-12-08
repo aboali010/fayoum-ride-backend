@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminStats
 import com.example.data.CombinedDriverAdminRow
+import com.example.data.SupportTicketFs
 import com.example.data.VehicleTier
 import com.example.ui.FayoumUiState
 import com.example.ui.UiStrings
@@ -58,6 +59,8 @@ fun AdminScreen(
     onSelectFilter: (String) -> Unit,
     onApproveDriver: (String) -> Unit,
     onSuspendDriver: (String) -> Unit,
+    supportTickets: List<SupportTicketFs>,
+    onResolveSupportTicket: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val filteredDrivers = when (state.adminFilterStatus) {
@@ -179,6 +182,53 @@ fun AdminScreen(
                         onApprove = { onApproveDriver(driverId) },
                         onSuspend = { onSuspendDriver(driverId) }
                     )
+                }
+            }
+
+            item {
+                Text(
+                    text = if (state.isArabic) "الشكاوى ورسائل الدعم" else "Support tickets",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = OasisTeal
+                )
+            }
+
+            val openTickets = supportTickets.filter { it.status == "open" }
+            if (openTickets.isEmpty()) {
+                item {
+                    Text(
+                        text = if (state.isArabic) "لا توجد شكاوى مفتوحة" else "No open support tickets",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                items(openTickets, key = { it.id }) { ticket ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(ticket.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "${ticket.userName} • ${ticket.userRole}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(ticket.message, style = MaterialTheme.typography.bodyMedium)
+                            OutlinedButton(
+                                onClick = { onResolveSupportTicket(ticket.id) },
+                                modifier = Modifier.fillMaxWidth().testTag("resolve_ticket_${ticket.id}")
+                            ) {
+                                Text(if (state.isArabic) "تمت المعالجة" else "Mark resolved")
+                            }
+                        }
+                    }
                 }
             }
         }
