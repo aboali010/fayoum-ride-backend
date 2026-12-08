@@ -41,6 +41,7 @@ data class DriverProfileFs(
     val online: Boolean = false,
     val lat: Double = 29.3084,
     val lng: Double = 30.8418,
+    val lastLocationAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
