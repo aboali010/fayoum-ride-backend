@@ -49,15 +49,10 @@ sealed interface FsUiState<out T> {
 data class FayoumUiState(
     val isArabic: Boolean = true,
     val activeTab: MainTab = MainTab.RIDER,
-    // WhatsApp OTP onboarding fields (post-Google-Sign-In)
+    // Google profile onboarding fields
     val phoneInput: String = "",
     val nameInput: String = "",
     val roleInput: String = "rider",
-    val otpCodeInput: String = "",
-    val otpPendingPhone: String? = null,
-    val generatedOtpPreview: String? = null,
-    val isLocalTestOtp: Boolean = false,
-    val showLocalOtpFallback: Boolean = false,
     val isAuthLoading: Boolean = false,
     val authError: String? = null,
     // Rider fields
@@ -263,8 +258,6 @@ class FayoumViewModel(
         }
     }
 
-    // --- WhatsApp OTP Onboarding Actions ---
-
     fun updatePhoneInput(phone: String) {
         _uiState.update { it.copy(phoneInput = phone, authError = null) }
     }
@@ -275,10 +268,6 @@ class FayoumViewModel(
 
     fun updateRoleInput(role: String) {
         _uiState.update { it.copy(roleInput = role, authError = null) }
-    }
-
-    fun updateOtpInput(code: String) {
-        _uiState.update { it.copy(otpCodeInput = code, authError = null) }
     }
 
     fun saveGoogleProfile() {
@@ -327,179 +316,6 @@ class FayoumViewModel(
                     )
                 }
             }
-        }
-    }
-
-    fun requestOtp() {
-        val state = _uiState.value
-        _uiState.update {
-            it.copy(
-                isAuthLoading = true,
-                authError = null,
-                showLocalOtpFallback = false
-            )
-        }
-        viewModelScope.launch {
-            val result = repository.requestOtp(state.phoneInput)
-            result.onSuccess { cleanPhone ->
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        otpPendingPhone = cleanPhone,
-                        // LRM (\u200E) prevents RTL bidirectional text from flipping '+' to the right side
-                        generatedOtpPreview = "\u200E+2$cleanPhone",
-                        isLocalTestOtp = false,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
-                        authError = null
-                    )
-                }
-            }.onFailure { err ->
-                val code = err.message.orEmpty()
-                val canOfferLocalFallback = code != "INVALID_PHONE"
-                val msg = when {
-                    code == "INVALID_PHONE" -> if (state.isArabic) {
-                        "رقم الموبايل مش مظبوط، لازم يبدأ بـ 01 ويكون 11 رقم"
-                    } else {
-                        "Invalid phone number. Enter an 11-digit Egyptian number starting with 01."
-                    }
-                    code == "MISSING_AKEDLY_CONFIG" -> if (state.isArabic) {
-                        "مفاتيح الواتساب (AKEDLY_API_KEY و AKEDLY_PIPELINE_ID) مش متضافة في Secrets. تقدر تضيفهم أو تجرب الدخول بكود تجريبي محلي تحت."
-                    } else {
-                        "Akedly keys are missing in Secrets. Add them or use the local test code below."
-                    }
-                    code == "AKEDLY_KEY_EQUALS_PIPELINE" -> if (state.isArabic) {
-                        "أنت حاطط رقم الـ Pipeline ID مكان الـ API Key! هات مفتاح API Key الحقيقي من لوحة Akedly (Developers -> API keys) وحطه في AKEDLY_API_KEY في Secrets."
-                    } else {
-                        "AKEDLY_API_KEY cannot be the same as AKEDLY_PIPELINE_ID. Copy your API Key from Akedly Developers -> API keys into Secrets."
-                    }
-                    code.startsWith("AKEDLY_API:401:") -> {
-                        val details = code.removePrefix("AKEDLY_API:401:")
-                        if (state.isArabic) {
-                            "مفتاح AKEDLY_API_KEY مرفوض من Akedly (401: $details). اتأكد إنك حاطط القيم صح في Secrets، أو استخدم الكود التجريبي المحلي تحت."
-                        } else {
-                            "Akedly rejected AKEDLY_API_KEY (401: $details). Verify Secrets values, or use the local test code below."
-                        }
-                    }
-                    code.startsWith("AKEDLY_API:") -> {
-                        val details = code.removePrefix("AKEDLY_API:")
-                        if (state.isArabic) "رفض من خدمة Akedly ($details)" else "Akedly error ($details)"
-                    }
-                    code.startsWith("AKEDLY_NON_JSON:") -> {
-                        val status = code.removePrefix("AKEDLY_NON_JSON:")
-                        if (state.isArabic) {
-                            "استجابة غير متوقعة من سيرفر الواتساب (HTTP $status). تأكد من الإنترنت أو جرب الكود التجريبي المحلي."
-                        } else {
-                            "Unexpected response from WhatsApp server (HTTP $status)."
-                        }
-                    }
-                    code.startsWith("AKEDLY_NETWORK:") -> {
-                        val detail = code.removePrefix("AKEDLY_NETWORK:")
-                        if (state.isArabic) {
-                            "تعذر الوصول لسيرفر الواتساب ($detail). تأكد من الإنترنت، أو اضغط على الكود التجريبي المحلي تحت."
-                        } else {
-                            "Cannot reach WhatsApp server ($detail). Check internet or use the local test code below."
-                        }
-                    }
-                    else -> if (state.isArabic) {
-                        "في مشكلة في الاتصال بسيرفر الواتساب ($code). تقدر تستخدم الكود التجريبي المحلي تحت."
-                    } else {
-                        "WhatsApp connection error ($code). You can use the local test code below."
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = msg,
-                        showLocalOtpFallback = canOfferLocalFallback
-                    )
-                }
-            }
-        }
-    }
-
-    fun requestLocalTestOtp() {
-        val state = _uiState.value
-        _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-        viewModelScope.launch {
-            val result = repository.requestLocalTestOtp(state.phoneInput)
-            result.onSuccess { localCode ->
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        otpPendingPhone = state.phoneInput.trim(),
-                        generatedOtpPreview = localCode,
-                        isLocalTestOtp = true,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
-                        authError = null
-                    )
-                }
-            }.onFailure {
-                val msg = if (state.isArabic) {
-                    "رقم الموبايل مش مظبوط، لازم يبدأ بـ 01 ويكون 11 رقم"
-                } else {
-                    "Invalid phone number. Enter an 11-digit Egyptian number starting with 01."
-                }
-                _uiState.update { it.copy(isAuthLoading = false, authError = msg) }
-            }
-        }
-    }
-
-    fun verifyOtp() {
-        val state = _uiState.value
-        val phone = state.otpPendingPhone ?: return
-        _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-        viewModelScope.launch {
-            val result = repository.verifyOtpAndSaveUserProfile(
-                userId = currentUserId,
-                phone = phone,
-                code = state.otpCodeInput,
-                name = state.nameInput,
-                role = state.roleInput
-            )
-            result.onSuccess { user ->
-                val initialTab = if (user.role == "driver") MainTab.DRIVER else MainTab.RIDER
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        activeTab = initialTab,
-                        otpPendingPhone = null,
-                        generatedOtpPreview = null,
-                        isLocalTestOtp = false,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
-                        authError = null
-                    )
-                }
-            }.onFailure { err ->
-                val code = err.message.orEmpty()
-                val msg = when {
-                    code == "OTP_EXPIRED" -> if (state.isArabic) "الكود انتهت صلاحيته أو مش موجود" else "OTP expired or not found"
-                    code == "OTP_MISMATCH" -> if (state.isArabic) "الكود غلط يا بطل، جرب تاني" else "Incorrect OTP code, please try again"
-                    code == "OTP_MAX_ATTEMPTS" -> if (state.isArabic) "تجاوزت عدد المحاولات المسموحة، اطلب كود جديد" else "Too many attempts, request a new OTP"
-                    code == "MISSING_AKEDLY_CONFIG" -> if (state.isArabic) "مفاتيح Akedly مش متضافة في Secrets" else "Akedly keys are missing in Secrets"
-                    code.startsWith("AKEDLY_API:") -> {
-                        val details = code.removePrefix("AKEDLY_API:")
-                        if (state.isArabic) "خطأ من خدمة Akedly ($details)" else "Akedly error ($details)"
-                    }
-                    else -> if (state.isArabic) "مشكلة في التحقق من الكود، جرب تاني" else "Could not verify OTP, please try again"
-                }
-                _uiState.update { it.copy(isAuthLoading = false, authError = msg) }
-            }
-        }
-    }
-
-    fun cancelOtpStep() {
-        _uiState.update {
-            it.copy(
-                otpPendingPhone = null,
-                generatedOtpPreview = null,
-                isLocalTestOtp = false,
-                showLocalOtpFallback = false,
-                otpCodeInput = "",
-                authError = null
-            )
         }
     }
 
