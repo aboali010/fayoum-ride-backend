@@ -62,7 +62,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.FayoumDatabase
 import com.example.data.FirestoreRideRepository
 import com.example.data.GoogleAuthHelper
 import com.example.ui.FayoumViewModel
@@ -160,8 +159,7 @@ private fun AuthenticatedFayoumApp(
                 }
                 val dbId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(dbId)
-                val otpDao = FayoumDatabase.getInstance(app).otpDao()
-                val repo = FirestoreRideRepository(db = db, otpDao = otpDao)
+                val repo = FirestoreRideRepository(db = db)
                 FayoumViewModel(
                     repository = repo,
                     currentUserId = firebaseUser.uid,
@@ -259,11 +257,6 @@ private fun AuthenticatedFayoumApp(
                             onPhoneChange = viewModel::updatePhoneInput,
                             onNameChange = viewModel::updateNameInput,
                             onRoleChange = viewModel::updateRoleInput,
-                            onRequestOtp = viewModel::requestOtp,
-                            onRequestLocalFallback = viewModel::requestLocalTestOtp,
-                            onOtpChange = viewModel::updateOtpInput,
-                            onVerifyOtp = viewModel::verifyOtp,
-                            onBackToPhone = viewModel::cancelOtpStep,
                             onSaveProfile = viewModel::saveGoogleProfile,
                             modifier = Modifier.padding(innerPadding)
                         )
