@@ -301,6 +301,35 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
       new Date(Date.now() - 1000)
     )
   );
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_002").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد راكب",
+      fromName: "سنورس",
+      toName: "جامعة الفيوم",
+      fromLat: 29.4134,
+      fromLng: 30.8664,
+      toLat: 29.319,
+      toLng: 30.87,
+      vehicle: "economy",
+      price: 35.0,
+      commission: 1.75,
+      status: "searching",
+      createdAt: new Date(Date.now() - 900),
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // A driver cannot accept another trip while the first trip is active.
+  await assertFails(
+    acceptRideWithDriverLock(
+      driverDb,
+      "ride_002",
+      DRIVER_UID,
+      "كابتن علي",
+      new Date(Date.now() - 800)
+    )
+  );
 
   // Driver cannot jump straight from accepted -> completed (must go arrived -> started -> completed)
   await assertFails(
@@ -329,6 +358,16 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
       "ride_001",
       DRIVER_UID,
       new Date(Date.now() - 300)
+    )
+  );
+  // After the first trip is released, a pickup outside the six-kilometre radius is still denied.
+  await assertFails(
+    acceptRideWithDriverLock(
+      driverDb,
+      "ride_002",
+      DRIVER_UID,
+      "كابتن علي",
+      new Date(Date.now() - 250)
     )
   );
 
