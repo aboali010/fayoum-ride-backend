@@ -114,7 +114,6 @@ class DriverLocationService : Service() {
         if (locationStarted) return
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, UPDATE_INTERVAL_MS)
             .setMinUpdateIntervalMillis(MIN_UPDATE_INTERVAL_MS)
-            .setMinUpdateDistanceMeters(20f)
             .build()
         try {
             fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
@@ -177,8 +176,8 @@ class DriverLocationService : Service() {
     companion object {
         private const val CHANNEL_ID = "driver_location"
         private const val NOTIFICATION_ID = 4107
-        private const val UPDATE_INTERVAL_MS = 15_000L
-        private const val MIN_UPDATE_INTERVAL_MS = 10_000L
+        private const val UPDATE_INTERVAL_MS = 60_000L
+        private const val MIN_UPDATE_INTERVAL_MS = 45_000L
         private const val ACTION_START = "com.example.action.START_DRIVER_LOCATION"
         private const val ACTION_STOP = "com.example.action.STOP_DRIVER_LOCATION"
 
