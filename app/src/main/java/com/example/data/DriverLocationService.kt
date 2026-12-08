@@ -133,6 +133,7 @@ class DriverLocationService : Service() {
             firestore.collection("drivers").document(uid).update(
                 mapOf(
                     "online" to false,
+                    "lastLocationAt" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
