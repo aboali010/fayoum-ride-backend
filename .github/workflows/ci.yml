@@ -4,13 +4,16 @@ on:
   push:
     branches:
       - main
-      - security-and-free-onboarding
   pull_request:
     branches:
       - main
 
 permissions:
   contents: read
+
+concurrency:
+  group: fayoum-ride-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android-build:
