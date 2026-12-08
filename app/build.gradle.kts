@@ -11,7 +11,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.fayoumride.kxmpzq"
+        applicationId = "com.fayoumride.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
