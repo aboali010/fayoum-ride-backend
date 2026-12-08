@@ -66,6 +66,19 @@ test("User profile isolation and valid create/update", async () => {
     })
   );
 
+  // A user cannot create a profile that claims an unverified phone is verified.
+  await assertFails(
+    otherDb.collection("users").doc(OTHER_UID).set({
+      userId: OTHER_UID,
+      name: "Other User",
+      phone: "",
+      role: "rider",
+      phoneVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
   // Another user cannot read rider PII (phone)
   await assertFails(otherDb.collection("users").doc(RIDER_UID).get());
   await assertFails(otherDb.collection("users").get());
