@@ -107,6 +107,9 @@ fun DriverScreen(
     onStartRide: (String) -> Unit,
     onCompleteRide: (String) -> Unit,
     onCancelRide: (String) -> Unit,
+    supportFeedback: String?,
+    isSupportSending: Boolean,
+    onSubmitSupportTicket: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -870,6 +873,15 @@ fun DriverScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                SupportTicketCard(
+                    isArabic = state.isArabic,
+                    feedback = supportFeedback,
+                    isSending = isSupportSending,
+                    onSubmit = onSubmitSupportTicket
+                )
             }
         }
     }
