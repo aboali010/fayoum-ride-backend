@@ -290,8 +290,15 @@ service cloud.firestore {
                        getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted';
       allow update: if false;
       allow delete: if isSignedIn() &&
-                       resource.data.ownerId == request.auth.uid &&
-                       getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status in ['completed', 'cancelled'];
+                       getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status in ['completed', 'cancelled'] &&
+                       (
+                         resource.data.ownerId == request.auth.uid ||
+                         (
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status == 'cancelled' &&
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.riderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.driverId == ownerId
+                         )
+                       );
     }
 
     match /rides/{rideId} {
