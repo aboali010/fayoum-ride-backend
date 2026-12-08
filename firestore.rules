@@ -242,6 +242,38 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(ticketId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().userName is string &&
+                       incoming().userName.size() <= 80 &&
+                       incoming().userRole in ['rider', 'driver'] &&
+                       incoming().subject is string &&
+                       incoming().subject.size() >= 4 &&
+                       incoming().subject.size() <= 100 &&
+                       incoming().message is string &&
+                       incoming().message.size() >= 10 &&
+                       incoming().message.size() <= 2000 &&
+                       incoming().status == 'open' &&
+                       incoming().keys().hasOnly(['userId', 'userName', 'userRole', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isAdmin() &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       incoming().status in ['open', 'resolved'] &&
+                       isValidUpdateTimestamp(incoming());
+
+      allow delete: if false;
+    }
+
     // Atomic per-driver lock: a driver cannot accept a second active ride.
     match /active_rides/{ownerId} {
       allow get: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
