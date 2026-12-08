@@ -60,7 +60,7 @@ test("User profile isolation and valid create/update", async () => {
       name: "أحمد راكب",
       phone: "01012345678",
       role: "rider",
-      phoneVerified: true,
+      phoneVerified: false,
       createdAt: now,
       updatedAt: now,
     })
@@ -73,11 +73,17 @@ test("User profile isolation and valid create/update", async () => {
   // Rider can query own profile
   await assertSucceeds(riderDb.collection("users").where("userId", "==", RIDER_UID).get());
 
-  // Rider can update role/name, cannot mutate createdAt or userId
+  // Role can be selected, but phone verification is server-owned and immutable.
   await assertSucceeds(
     riderDb.collection("users").doc(RIDER_UID).update({
       role: "driver",
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    riderDb.collection("users").doc(RIDER_UID).update({
+      phoneVerified: true,
+      updatedAt: new Date(Date.now() - 400),
     })
   );
   await assertFails(
@@ -233,6 +239,10 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
     })
   );
 
+  // Searching rides are visible only to approved drivers who are online.
+  await assertFails(
+    riderDb.collection("rides").where("status", "==", "searching").get()
+  );
   // Searching query succeeds for driver; unfiltered list fails
   await assertSucceeds(driverDb.collection("rides").where("status", "==", "searching").get());
   await assertFails(driverDb.collection("rides").get());
