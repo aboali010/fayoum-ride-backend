@@ -12,6 +12,7 @@ import com.example.data.FayoumPlace
 import com.example.data.FirestoreRideRepository
 import com.example.data.RideFs
 import com.example.data.RideQuote
+import com.example.data.SupportTicketFs
 import com.example.data.UserProfileFs
 import com.example.data.VehicleTier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -84,7 +85,9 @@ data class FayoumUiState(
     val adminFilterStatus: String = "pending",
     val adminFeedback: String? = null,
     // Stream error banner
-    val streamError: String? = null
+    val streamError: String? = null,
+    val supportFeedback: String? = null,
+    val isSupportSending: Boolean = false
 )
 
 class FayoumViewModel(
@@ -155,6 +158,18 @@ class FayoumViewModel(
 
     private val adminRides: Flow<List<RideFs>> =
         if (isAdmin) repository.observeAllRides() else flowOf(emptyList())
+
+    val supportTickets: StateFlow<List<SupportTicketFs>> =
+        if (isAdmin) {
+            repository.observeSupportTickets()
+                .resilientState(emptyList(), "Error observing support tickets")
+        } else {
+            flowOf(emptyList()).stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                emptyList()
+            )
+        }
 
     val combinedAdminDrivers: StateFlow<List<CombinedDriverAdminRow>> = combine(
         adminDrivers,
@@ -698,6 +713,57 @@ class FayoumViewModel(
 
     fun completeRide(rideId: String) {
         viewModelScope.launch { repository.completeRide(rideId) }
+    }
+
+    fun submitSupportTicket(currentUser: UserProfileFs, subject: String, message: String) {
+        val state = _uiState.value
+        if (subject.trim().length < 4 || message.trim().length < 10) {
+            _uiState.update {
+                it.copy(
+                    supportFeedback = if (state.isArabic)
+                        "اكتب عنواناً من 4 أحرف على الأقل ورسالة من 10 أحرف"
+                    else "Enter a subject of at least 4 characters and a message of at least 10."
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(isSupportSending = true, supportFeedback = null) }
+        viewModelScope.launch {
+            repository.submitSupportTicket(
+                userId = currentUserId,
+                userName = currentUser.name,
+                userRole = currentUser.role,
+                subject = subject,
+                message = message
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isSupportSending = false,
+                        supportFeedback = if (state.isArabic)
+                            "✓ تم إرسال الشكوى للإدارة"
+                        else "✓ Your message was sent to support."
+                    )
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Support ticket submission failed", error)
+                _uiState.update {
+                    it.copy(
+                        isSupportSending = false,
+                        supportFeedback = if (state.isArabic)
+                            "تعذر إرسال الرسالة. حاول مرة أخرى."
+                        else "Could not send your message. Please try again."
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveSupportTicket(ticketId: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            repository.resolveSupportTicket(ticketId)
+                .onFailure { Log.w(TAG, "Could not resolve support ticket", it) }
+        }
     }
 
     // --- Admin actions (protected by Firestore rules & role check) ---
