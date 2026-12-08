@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.DriverProfileFs
+import com.example.data.DriverLocationService
 import com.example.data.FayoumCatalog
 import com.example.data.FayoumPlace
 import com.example.data.LocationHelper
@@ -108,6 +110,15 @@ fun DriverScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var shouldGoOnlineAfterPermission by remember { mutableStateOf(false) }
+
+    LaunchedEffect(driverProfile?.status, driverProfile?.online) {
+        if (driverProfile?.status == "approved" && driverProfile.online) {
+            DriverLocationService.start(context)
+        } else {
+            DriverLocationService.stop(context)
+        }
+    }
 
     fun fetchDriverGps() {
         scope.launch {
@@ -124,7 +135,12 @@ fun DriverScreen(
         val granted = grants.values.any { it }
         if (granted) {
             fetchDriverGps()
+            if (shouldGoOnlineAfterPermission) {
+                shouldGoOnlineAfterPermission = false
+                onToggleOnline(true)
+            }
         } else {
+            shouldGoOnlineAfterPermission = false
             onGpsLocationError(true)
         }
     }
@@ -231,7 +247,22 @@ fun DriverScreen(
                                 }
                                 Switch(
                                     checked = driverProfile?.online == true,
-                                    onCheckedChange = onToggleOnline,
+                                    onCheckedChange = { enabled ->
+                                        if (!enabled) {
+                                            onToggleOnline(false)
+                                        } else if (LocationHelper.hasLocationPermission(context)) {
+                                            fetchDriverGps()
+                                            onToggleOnline(true)
+                                        } else {
+                                            shouldGoOnlineAfterPermission = true
+                                            permissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        }
+                                    },
                                     modifier = Modifier.testTag("driver_online_switch")
                                 )
                             }
@@ -507,8 +538,8 @@ fun DriverScreen(
             } else {
                 items(searchingRides, key = { it.id }) { ride ->
                     val distToPickup = FayoumCatalog.haversineKm(
-                        state.driverHubPlace.lat,
-                        state.driverHubPlace.lng,
+                        driverProfile?.lat ?: state.driverHubPlace.lat,
+                        driverProfile?.lng ?: state.driverHubPlace.lng,
                         ride.fromLat,
                         ride.fromLng
                     )
@@ -561,7 +592,8 @@ fun DriverScreen(
                             )
                             Button(
                                 onClick = { onAcceptRide(ride.id) },
-                                enabled = isApproved && activeTrip == null,
+                                enabled = isApproved && driverProfile?.online == true &&
+                                    activeTrip == null && withinRange,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
