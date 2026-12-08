@@ -72,6 +72,8 @@ jobs:
             "configuration_version": "1"
           }
           JSON
+      - name: Generate debug signing fingerprints
+        run: ./gradlew signingReport --no-daemon
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon
       - name: Upload debug APK
