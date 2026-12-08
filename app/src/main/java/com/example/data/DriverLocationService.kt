@@ -55,8 +55,8 @@ class DriverLocationService : Service() {
                     if (!inServiceArea) stopTrackingAndService()
                 }
                 .addOnFailureListener {
-                    // A failed heartbeat must not leave the driver discoverable indefinitely.
-                    if (it is SecurityException) stopTrackingAndService()
+                    // A failed heartbeat must not leave a driver marked online with stale coordinates.
+                    stopTrackingAndService()
                 }
         }
     }
