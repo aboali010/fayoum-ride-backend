@@ -63,6 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.FirestoreRideRepository
+import com.example.data.DriverLocationService
 import com.example.data.GoogleAuthHelper
 import com.example.ui.FayoumViewModel
 import com.example.ui.FsUiState
@@ -191,6 +192,7 @@ private fun AuthenticatedFayoumApp(
     }
 
     fun handleSignOut() {
+        DriverLocationService.stop(context)
         GoogleAuthHelper.signOut(credentialManager = credentialManager, scope = scope)
     }
 
