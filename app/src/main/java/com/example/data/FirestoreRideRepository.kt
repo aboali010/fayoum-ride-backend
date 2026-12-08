@@ -128,7 +128,7 @@ class FirestoreRideRepository(
                     qs.toObjects(DriverProfileFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .filter { driver ->
                             val heartbeat = driver.lastLocationAt?.toDate()?.time ?: 0L
-                            heartbeat in (now - 90_000L)..now
+                            heartbeat in (now - 150_000L)..now
                         }
                 }
                 .wrapFirestoreErrors(OperationType.LIST, "drivers", uid)
@@ -578,7 +578,7 @@ class FirestoreRideRepository(
                 }
                 val lastLocation = driverSnap.getTimestamp("lastLocationAt")
                     ?: throw IllegalStateException("LOCATION_STALE")
-                if (System.currentTimeMillis() - lastLocation.toDate().time > 90_000L) {
+                if (System.currentTimeMillis() - lastLocation.toDate().time > 150_000L) {
                     throw IllegalStateException("LOCATION_STALE")
                 }
 
