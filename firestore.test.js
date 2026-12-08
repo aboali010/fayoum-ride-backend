@@ -258,6 +258,7 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
       online: true,
       lat: 29.3084,
       lng: 30.8418,
+      lastLocationAt: now,
       createdAt: now,
       updatedAt: now,
     });
