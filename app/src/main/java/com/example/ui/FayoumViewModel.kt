@@ -281,6 +281,55 @@ class FayoumViewModel(
         _uiState.update { it.copy(otpCodeInput = code, authError = null) }
     }
 
+    fun saveGoogleProfile() {
+        val state = _uiState.value
+        val phone = state.phoneInput.trim()
+        if (phone.isNotEmpty() && !FayoumCatalog.isValidEgyptianPhone(phone)) {
+            _uiState.update {
+                it.copy(
+                    authError = if (state.isArabic)
+                        "رقم الهاتف اختياري؛ إذا أدخلته فاكتب رقمًا مصريًا صحيحًا"
+                    else "Phone is optional; if provided, enter a valid Egyptian number."
+                )
+            }
+            return
+        }
+        if (state.nameInput.trim().isEmpty()) {
+            _uiState.update {
+                it.copy(authError = if (state.isArabic) "اكتب اسمك أولاً" else "Please enter your name.")
+            }
+            return
+        }
+        _uiState.update { it.copy(isAuthLoading = true, authError = null) }
+        viewModelScope.launch {
+            val result = repository.saveVerifiedUserProfile(
+                userId = currentUserId,
+                name = state.nameInput,
+                phone = phone,
+                role = state.roleInput
+            )
+            result.onSuccess { profile ->
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        activeTab = if (profile.role == "driver") MainTab.DRIVER else MainTab.RIDER,
+                        authError = null
+                    )
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Could not save Google profile", error)
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = if (state.isArabic)
+                            "تعذر حفظ الحساب. تحقق من اتصال الإنترنت وحاول مرة أخرى."
+                        else "Could not save your profile. Check your connection and try again."
+                    )
+                }
+            }
+        }
+    }
+
     fun requestOtp() {
         val state = _uiState.value
         _uiState.update {
