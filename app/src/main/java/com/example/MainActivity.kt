@@ -180,6 +180,7 @@ private fun AuthenticatedFayoumApp(
     val onlineDrivers by viewModel.onlineApprovedDrivers.collectAsStateWithLifecycle()
     val allDrivers by viewModel.combinedAdminDrivers.collectAsStateWithLifecycle()
     val adminStats by viewModel.adminStats.collectAsStateWithLifecycle()
+    val supportTickets by viewModel.supportTickets.collectAsStateWithLifecycle()
 
     val effectiveArabic = state.isArabic
     val strings = stringsFor(effectiveArabic)
@@ -486,7 +487,12 @@ private fun AuthenticatedFayoumApp(
                                             onSelectVehicle = viewModel::selectVehicle,
                                             onRequestRide = { viewModel.requestRide(activeUser) },
                                             onCancelRide = viewModel::cancelRide,
-                                            onRateRide = viewModel::rateRide
+                                            onRateRide = viewModel::rateRide,
+                                            supportFeedback = state.supportFeedback,
+                                            isSupportSending = state.isSupportSending,
+                                            onSubmitSupportTicket = { subject, message ->
+                                                viewModel.submitSupportTicket(activeUser, subject, message)
+                                            }
                                         )
 
                                         MainTab.DRIVER -> DriverScreen(
@@ -517,7 +523,12 @@ private fun AuthenticatedFayoumApp(
                                             onMarkArrived = viewModel::markRideArrived,
                                             onStartRide = viewModel::startRide,
                                             onCompleteRide = viewModel::completeRide,
-                                            onCancelRide = viewModel::cancelRide
+                                            onCancelRide = viewModel::cancelRide,
+                                            supportFeedback = state.supportFeedback,
+                                            isSupportSending = state.isSupportSending,
+                                            onSubmitSupportTicket = { subject, message ->
+                                                viewModel.submitSupportTicket(activeUser, subject, message)
+                                            }
                                         )
 
                                         MainTab.ADMIN -> if (isAdminUser) {
