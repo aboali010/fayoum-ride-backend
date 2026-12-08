@@ -545,7 +545,23 @@ class FirestoreRideRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            rideRef.set(payload).await()
+            val activeRideRef = db.collection("active_rides").document(uid)
+            db.runTransaction { tx ->
+                val activeRide = tx.get(activeRideRef)
+                if (activeRide.exists()) {
+                    throw IllegalStateException("ACTIVE_RIDE_EXISTS")
+                }
+                tx.set(rideRef, payload)
+                tx.set(
+                    activeRideRef,
+                    mapOf(
+                        "ownerId" to uid,
+                        "rideId" to rideRef.id,
+                        "role" to "rider",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
             Result.success(rideRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -564,6 +580,7 @@ class FirestoreRideRepository(
 
             val driverRef = db.collection("drivers").document(uid)
             val rideRef = db.collection("rides").document(rideId)
+            val activeRideRef = db.collection("active_rides").document(uid)
             db.runTransaction { tx ->
                 val driverSnap = tx.get(driverRef)
                 if (!driverSnap.exists() ||
@@ -579,6 +596,8 @@ class FirestoreRideRepository(
                 }
 
                 val rideSnap = tx.get(rideRef)
+                val activeRide = tx.get(activeRideRef)
+                if (activeRide.exists()) throw IllegalStateException("DRIVER_HAS_ACTIVE_RIDE")
                 if (!rideSnap.exists() || rideSnap.getString("status") != "searching") {
                     throw IllegalStateException("ALREADY_ACCEPTED")
                 }
@@ -603,6 +622,15 @@ class FirestoreRideRepository(
                         "status" to "accepted",
                         "acceptedAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    activeRideRef,
+                    mapOf(
+                        "ownerId" to uid,
+                        "rideId" to rideId,
+                        "role" to "driver",
+                        "createdAt" to FieldValue.serverTimestamp()
                     )
                 )
             }.await()
@@ -634,14 +662,31 @@ class FirestoreRideRepository(
         return try {
             requireUserId()
             require(rideId.isNotBlank()) { "Ride ID required" }
-            val payload = mutableMapOf<String, Any>(
-                "status" to targetStatus,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (includeFinishedAt) {
-                payload["finishedAt"] = FieldValue.serverTimestamp()
-            }
-            db.collection("rides").document(rideId).update(payload).await()
+            val rideRef = db.collection("rides").document(rideId)
+            db.runTransaction { tx ->
+                val rideSnap = tx.get(rideRef)
+                if (!rideSnap.exists()) throw IllegalStateException("RIDE_NOT_FOUND")
+                val riderId = rideSnap.getString("riderId")
+                    ?: throw IllegalStateException("RIDE_INVALID")
+                val driverId = rideSnap.getString("driverId")
+                val riderLock = db.collection("active_rides").document(riderId)
+                val driverLock = driverId?.let { db.collection("active_rides").document(it) }
+                val riderLockSnap = tx.get(riderLock)
+                val driverLockSnap = driverLock?.let { tx.get(it) }
+
+                val payload = mutableMapOf<String, Any>(
+                    "status" to targetStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (includeFinishedAt) {
+                    payload["finishedAt"] = FieldValue.serverTimestamp()
+                }
+                tx.update(rideRef, payload)
+                if (includeFinishedAt) {
+                    if (riderLockSnap.exists()) tx.delete(riderLock)
+                    if (driverLock != null && driverLockSnap?.exists() == true) tx.delete(driverLock)
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
