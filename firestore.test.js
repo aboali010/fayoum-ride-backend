@@ -389,6 +389,45 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
   );
 });
 
+test("Support tickets are private to their owner and manageable by admins", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    riderDb.collection("support_tickets").doc("ticket_001").set({
+      userId: RIDER_UID,
+      userName: "أحمد",
+      userRole: "rider",
+      subject: "مشكلة في الرحلة",
+      message: "السائق لم يصل إلى نقطة الالتقاء المحددة.",
+      status: "open",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(otherDb.collection("support_tickets").doc("ticket_001").get());
+  await assertFails(otherDb.collection("support_tickets").get());
+  await assertSucceeds(adminDb.collection("support_tickets").get());
+  await assertSucceeds(
+    adminDb.collection("support_tickets").doc("ticket_001").update({
+      status: "resolved",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    riderDb.collection("support_tickets").doc("ticket_001").update({
+      status: "resolved",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+});
+
 test("Vehicle types allow motorcycle and taxi while rejecting deprecated tuktuk", async () => {
   const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
   const now = new Date(Date.now() - 2000);
