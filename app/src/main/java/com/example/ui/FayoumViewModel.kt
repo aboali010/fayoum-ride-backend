@@ -164,7 +164,7 @@ class FayoumViewModel(
             repository.observeSupportTickets()
                 .resilientState(emptyList(), "Error observing support tickets")
         } else {
-            flowOf(emptyList()).stateIn(
+            flowOf<List<SupportTicketFs>>(emptyList()).stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 emptyList()
