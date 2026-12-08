@@ -267,14 +267,14 @@ service cloud.firestore {
         isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        (resource.data.status == 'searching' && isOnlineApprovedDriver(request.auth.uid))
+        (resource.data.status == 'searching' && hasFreshDriverLocation(request.auth.uid))
       );
 
       allow list: if isSignedIn() && (
         isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        (resource.data.status == 'searching' && isOnlineApprovedDriver(request.auth.uid))
+        (resource.data.status == 'searching' && hasFreshDriverLocation(request.auth.uid))
       );
 
       allow create: if isSignedIn() &&
