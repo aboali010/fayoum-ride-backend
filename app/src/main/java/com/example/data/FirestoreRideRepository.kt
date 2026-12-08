@@ -562,21 +562,39 @@ class FirestoreRideRepository(
             check(uid == driverId) { "Signed-in user mismatch" }
             require(rideId.isNotBlank()) { "Ride ID required" }
 
-            val driverSnap = db.collection("drivers").document(uid).get().await()
-            if (!driverSnap.exists() || driverSnap.getString("status") != "approved") {
-                return Result.failure(IllegalStateException("NOT_APPROVED"))
-            }
-            val resolvedDriverName = driverName.trim()
-                .ifEmpty { driverSnap.getString("displayName").orEmpty() }
-                .ifEmpty { "سواق الفيوم" }
-                .take(80)
-
+            val driverRef = db.collection("drivers").document(uid)
             val rideRef = db.collection("rides").document(rideId)
             db.runTransaction { tx ->
+                val driverSnap = tx.get(driverRef)
+                if (!driverSnap.exists() ||
+                    driverSnap.getString("status") != "approved" ||
+                    driverSnap.getBoolean("online") != true
+                ) {
+                    throw IllegalStateException("NOT_APPROVED")
+                }
+                val lastLocation = driverSnap.getTimestamp("lastLocationAt")
+                    ?: throw IllegalStateException("LOCATION_STALE")
+                if (System.currentTimeMillis() - lastLocation.toDate().time > 90_000L) {
+                    throw IllegalStateException("LOCATION_STALE")
+                }
+
                 val rideSnap = tx.get(rideRef)
                 if (!rideSnap.exists() || rideSnap.getString("status") != "searching") {
                     throw IllegalStateException("ALREADY_ACCEPTED")
                 }
+                val pickupLat = rideSnap.getDouble("fromLat") ?: 0.0
+                val pickupLng = rideSnap.getDouble("fromLng") ?: 0.0
+                val driverLat = driverSnap.getDouble("lat") ?: 0.0
+                val driverLng = driverSnap.getDouble("lng") ?: 0.0
+                if (FayoumCatalog.haversineKm(driverLat, driverLng, pickupLat, pickupLng) >
+                    FayoumCatalog.DRIVER_DISPATCH_RADIUS_KM
+                ) {
+                    throw IllegalStateException("OUT_OF_RANGE")
+                }
+                val resolvedDriverName = driverName.trim()
+                    .ifEmpty { driverSnap.getString("displayName").orEmpty() }
+                    .ifEmpty { "سواق الفيوم" }
+                    .take(80)
                 tx.update(
                     rideRef,
                     mapOf(
