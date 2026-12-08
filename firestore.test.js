@@ -41,6 +41,16 @@ async function completeRideAndReleaseDriverLock(db, rideId, driverId, finishedAt
   batch.delete(db.collection("active_rides").doc(driverId));
   return batch.commit();
 }
+async function cancelRideAndReleaseDriverLock(db, rideId, driverId, cancelledAt) {
+  const batch = db.batch();
+  batch.update(db.collection("rides").doc(rideId), {
+    status: "cancelled",
+    finishedAt: cancelledAt,
+    updatedAt: cancelledAt,
+  });
+  batch.delete(db.collection("active_rides").doc(driverId));
+  return batch.commit();
+}
 
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
@@ -387,6 +397,70 @@ test("Ride lifecycle: rider requests, approved driver accepts & completes, rider
       updatedAt: new Date(Date.now() - 100),
     })
   );
+});
+
+test("Rider can cancel an accepted trip and release the assigned driver's lock", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("drivers").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "كابتن علي",
+      vehicleModel: "BYD F3",
+      vehicleColor: "أبيض",
+      plate: "ف ي م 1234",
+      vehicleCondition: "ممتازة",
+      vehicleType: "economy",
+      status: "approved",
+      online: true,
+      lat: 29.3084,
+      lng: 30.8418,
+      lastLocationAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_cancel_001").set({
+      riderId: RIDER_UID,
+      riderName: "أحمد",
+      fromName: "المحطة",
+      toName: "الجامعة",
+      fromLat: 29.3084,
+      fromLng: 30.8418,
+      toLat: 29.319,
+      toLng: 30.87,
+      vehicle: "economy",
+      price: 20,
+      commission: 1,
+      status: "searching",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    acceptRideWithDriverLock(
+      driverDb,
+      "ride_cancel_001",
+      DRIVER_UID,
+      "كابتن علي",
+      new Date(Date.now() - 2000)
+    )
+  );
+  await assertSucceeds(
+    cancelRideAndReleaseDriverLock(
+      riderDb,
+      "ride_cancel_001",
+      DRIVER_UID,
+      new Date(Date.now() - 1000)
+    )
+  );
+
+  const releasedLock = await driverDb.collection("active_rides").doc(DRIVER_UID).get();
+  assert.equal(releasedLock.exists, false);
 });
 
 test("Support tickets are private to their owner and manageable by admins", async () => {
