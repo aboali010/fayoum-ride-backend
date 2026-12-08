@@ -70,6 +70,7 @@ import com.example.ui.FayoumUiState
 import com.example.ui.MapPinMode
 import com.example.ui.UiStrings
 import com.example.ui.components.FayoumOasisMap
+import com.example.ui.screens.SupportTicketCard
 import com.example.ui.theme.ApproveGreen
 import com.example.ui.theme.DesertAmber
 import com.example.ui.theme.OasisTeal
@@ -95,6 +96,9 @@ fun RiderScreen(
     onRequestRide: () -> Unit,
     onCancelRide: (String) -> Unit,
     onRateRide: (String, Int) -> Unit,
+    supportFeedback: String?,
+    isSupportSending: Boolean,
+    onSubmitSupportTicket: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -466,6 +470,15 @@ fun RiderScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                SupportTicketCard(
+                    isArabic = state.isArabic,
+                    feedback = supportFeedback,
+                    isSending = isSupportSending,
+                    onSubmit = onSubmitSupportTicket
+                )
             }
         }
     }
