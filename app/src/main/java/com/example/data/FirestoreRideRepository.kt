@@ -467,6 +467,7 @@ class FirestoreRideRepository(
                     "online" to online,
                     "lat" to lat.coerceIn(28.0, 32.0),
                     "lng" to lng.coerceIn(29.0, 33.0),
+                    "lastLocationAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -494,6 +495,7 @@ class FirestoreRideRepository(
                     "online" to online,
                     "lat" to lat.coerceIn(28.0, 32.0),
                     "lng" to lng.coerceIn(29.0, 33.0),
+                    "lastLocationAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
