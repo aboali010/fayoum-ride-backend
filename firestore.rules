@@ -155,7 +155,7 @@ service cloud.firestore {
 
       allow list: if isSignedIn() && (
         resource.data.driverId == request.auth.uid ||
-        isAdminEmail() ||
+        isAdmin() ||
         (resource.data.status == 'approved' && resource.data.online == true)
       );
 
