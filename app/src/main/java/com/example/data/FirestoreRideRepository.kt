@@ -328,7 +328,7 @@ class FirestoreRideRepository(
                         "name" to sanitizedName,
                         "phone" to cleanPhone,
                         "role" to normalizedRole,
-                        "phoneVerified" to true,
+                        "phoneVerified" to false,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -339,7 +339,7 @@ class FirestoreRideRepository(
                         "name" to sanitizedName,
                         "phone" to cleanPhone,
                         "role" to normalizedRole,
-                        "phoneVerified" to true,
+                        "phoneVerified" to false,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -353,7 +353,7 @@ class FirestoreRideRepository(
                     name = sanitizedName,
                     phone = cleanPhone,
                     role = normalizedRole,
-                    phoneVerified = true
+                    phoneVerified = false
                 )
             Result.success(saved)
         } catch (e: CancellationException) {
