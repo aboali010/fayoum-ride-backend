@@ -72,7 +72,7 @@ import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.DriverScreen
 import com.example.ui.screens.GoogleSignInScreen
 import com.example.ui.screens.RiderScreen
-import com.example.ui.screens.WhatsappVerificationScreen
+import com.example.ui.screens.GoogleProfileSetupScreen
 import com.example.ui.stringsFor
 import com.example.ui.theme.FayoumRideTheme
 import com.google.firebase.Firebase
@@ -251,7 +251,7 @@ private fun AuthenticatedFayoumApp(
                 val activeUser = resolved.data
                 if (activeUser == null) {
                     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->
-                        WhatsappVerificationScreen(
+                        GoogleProfileSetupScreen(
                             googleEmail = firebaseUser.email,
                             state = state,
                             strings = strings,
