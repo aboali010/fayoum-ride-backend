@@ -90,6 +90,20 @@ data class RideFs(
     val finishedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class SupportTicketFs(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userRole: String = "rider",
+    val subject: String = "",
+    val message: String = "",
+    val status: String = "open",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class CombinedDriverAdminRow(
     val driver: DriverProfileFs,
     val license: DriverLicenseFs?,
