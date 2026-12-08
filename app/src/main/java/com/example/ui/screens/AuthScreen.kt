@@ -210,7 +210,7 @@ fun GoogleSignInScreen(
 }
 
 @Composable
-fun WhatsappVerificationScreen(
+fun GoogleProfileSetupScreen(
     googleEmail: String?,
     state: FayoumUiState,
     strings: UiStrings,
