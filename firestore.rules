@@ -242,6 +242,32 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Atomic per-user locks: one active ride for a rider and one for a driver.
+    match /active_rides/{ownerId} {
+      allow get: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       request.auth.uid == ownerId &&
+                       incoming().ownerId == ownerId &&
+                       incoming().rideId is string &&
+                       incoming().role in ['rider', 'driver'] &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       !exists(/databases/$(database)/documents/active_rides/$(ownerId)) &&
+                       (
+                         (incoming().role == 'rider' &&
+                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.riderId == ownerId &&
+                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'searching') ||
+                         (incoming().role == 'driver' &&
+                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId == ownerId &&
+                          getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted')
+                       );
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       resource.data.ownerId == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status in ['completed', 'cancelled'];
+    }
+
     match /rides/{rideId} {
       allow get: if isSignedIn() && isValidId(rideId) && (
         isAdmin() ||
@@ -260,6 +286,9 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(rideId) &&
                        incoming().riderId == request.auth.uid &&
+                       !exists(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.rideId == rideId &&
+                       getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.role == 'rider' &&
                        incoming().status == 'searching' &&
                        !('driverId' in incoming()) &&
                        !('driverName' in incoming()) &&
@@ -288,6 +317,9 @@ service cloud.firestore {
                            ('finishedAt' in incoming()) &&
                            incoming().finishedAt is timestamp &&
                            incoming().finishedAt <= request.time &&
+                           !existsAfter(/databases/$(database)/documents/active_rides/$(existing().riderId)) &&
+                           !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
+                           !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])
                          ) ||
                          (
@@ -312,6 +344,9 @@ service cloud.firestore {
                            incoming().acceptedAt <= request.time &&
                            hasFreshDriverLocation(request.auth.uid) &&
                            isWithinDispatchRadius(request.auth.uid, incoming()) &&
+                           !exists(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.rideId == rideId &&
+                           getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.role == 'driver' &&
                            get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.vehicleType == incoming().vehicle &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'status', 'acceptedAt', 'updatedAt'])
                          ) ||
