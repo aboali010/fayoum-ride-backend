@@ -23,13 +23,10 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -221,11 +218,6 @@ fun WhatsappVerificationScreen(
     onPhoneChange: (String) -> Unit,
     onNameChange: (String) -> Unit,
     onRoleChange: (String) -> Unit,
-    onRequestOtp: () -> Unit,
-    onRequestLocalFallback: () -> Unit,
-    onOtpChange: (String) -> Unit,
-    onVerifyOtp: () -> Unit,
-    onBackToPhone: () -> Unit,
     onSaveProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
