@@ -303,12 +303,13 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            existing().riderId == request.auth.uid &&
-                           existing().status == 'searching' &&
+                           existing().status in ['searching', 'accepted', 'arrived'] &&
                            incoming().status == 'cancelled' &&
                            ('finishedAt' in incoming()) &&
                            incoming().finishedAt is timestamp &&
                            incoming().finishedAt <= request.time &&
-                           !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
+                           (!('driverId' in existing()) ||
+                            !existsAfter(/databases/$(database)/documents/active_rides/$(existing().driverId))) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])
                          ) ||
                          (
@@ -346,7 +347,8 @@ service cloud.firestore {
                            (
                              (existing().status == 'accepted' && incoming().status == 'arrived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
                              (existing().status == 'arrived' && incoming().status == 'started' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
+                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])) ||
+                             (existing().status in ['accepted', 'arrived'] && incoming().status == 'cancelled' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
                            )
                          )
                        );
