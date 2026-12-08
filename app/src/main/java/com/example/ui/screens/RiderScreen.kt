@@ -144,15 +144,22 @@ fun RiderScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                FayoumOasisMap(
-                    pickup = state.pickupPlace,
-                    destination = state.destinationPlace,
-                    onlineDrivers = onlineDrivers,
-                    mapPinMode = state.mapPinMode,
-                    isArabic = state.isArabic,
-                    onModeChange = onMapModeChange,
-                    onMapTap = onMapTap
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (state.isArabic) "خطط لمشوارك" else "Plan your ride",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (state.isArabic) "اختار هتركب منين ورايح فين، وشوف السعر قبل ما تطلب." else "Choose your pickup and destination, then check the fare before booking.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // Online driver availability pill
@@ -200,17 +207,6 @@ fun RiderScreen(
                         isArabic = state.isArabic,
                         strings = strings,
                         onCancel = { onCancelRide(activeRide.id) }
-                    )
-                }
-            }
-
-            // Rating Card for recently completed trip
-            if (unratedCompletedRide != null) {
-                item {
-                    RateRideCard(
-                        ride = unratedCompletedRide,
-                        strings = strings,
-                        onSubmitRating = { stars -> onRateRide(unratedCompletedRide.id, stars) }
                     )
                 }
             }
@@ -410,6 +406,36 @@ fun RiderScreen(
                 }
             }
 
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (state.isArabic) "اختار مكانك على الخريطة (اختياري)" else "Choose a point on the map (optional)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FayoumOasisMap(
+                        pickup = state.pickupPlace,
+                        destination = state.destinationPlace,
+                        onlineDrivers = onlineDrivers,
+                        mapPinMode = state.mapPinMode,
+                        isArabic = state.isArabic,
+                        onModeChange = onMapModeChange,
+                        onMapTap = onMapTap
+                    )
+                }
+            }
+
+            // Rating appears after the booking controls so it cannot cover the trip planner.
+            if (unratedCompletedRide != null) {
+                item {
+                    RateRideCard(
+                        ride = unratedCompletedRide,
+                        strings = strings,
+                        onSubmitRating = { stars -> onRateRide(unratedCompletedRide.id, stars) }
+                    )
+                }
+            }
+
             // Trip History Section
             item {
                 Text(
@@ -470,6 +496,10 @@ fun RiderScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                ColloquialDictionaryCard(isArabic = state.isArabic)
             }
 
             item {
