@@ -242,7 +242,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Atomic per-user locks: one active ride for a rider and one for a driver.
+    // Atomic per-driver lock: a driver cannot accept a second active ride.
     match /active_rides/{ownerId} {
       allow get: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
       allow list: if false;
@@ -250,11 +250,10 @@ service cloud.firestore {
                        request.auth.uid == ownerId &&
                        incoming().ownerId == ownerId &&
                        incoming().rideId is string &&
-                       incoming().role in ['rider', 'driver'] &&
+                       incoming().role == 'driver' &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
                        !exists(/databases/$(database)/documents/active_rides/$(ownerId)) &&
-                       incoming().role == 'driver' &&
                        getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId == ownerId &&
                        getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted';
       allow update: if false;
