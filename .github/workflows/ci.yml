@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+      - security-and-free-onboarding
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,60 +31,47 @@ jobs:
           java-version: "17"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Provide CI-only Firebase config
+      - name: Create Firebase config from repository secret
+        if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = json.loads(Path("app/google-services.json").read_text())
+          assert p["project_info"]["project_id"] == "fayoum-ride", "Wrong Firebase project"
+          assert any(c["client_info"]["android_client_info"]["package_name"] == "com.fayoumride.app" for c in p["client"]), "Missing Android app com.fayoumride.app"
+          print("Verified Firebase project and Android package.")
+          PY
+      - name: Provide CI-only config when real Firebase secret is not configured
+        if: ${{ env.GOOGLE_SERVICES_JSON == '' }}
         run: |
           cat > app/google-services.json <<'JSON'
           {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "fayoum-ride-ci",
-              "storage_bucket": "fayoum-ride-ci.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
-                  "android_client_info": {
-                    "package_name": "com.fayoumride.app"
-                  }
-                },
-                "oauth_client": [
-                  {
-                    "client_id": "000000000000-ci-placeholder.apps.googleusercontent.com",
-                    "client_type": 3
-                  }
-                ],
-                "api_key": [
-                  {
-                    "current_key": "CI_ONLY_NOT_A_REAL_API_KEY"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": [
-                      {
-                        "client_id": "000000000000-ci-placeholder.apps.googleusercontent.com",
-                        "client_type": 3
-                      }
-                    ]
-                  }
-                }
-              }
-            ],
+            "project_info": {"project_number": "000000000000", "project_id": "fayoum-ride-ci", "storage_bucket": "fayoum-ride-ci.appspot.com"},
+            "client": [{
+              "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.fayoumride.app"}},
+              "api_key": [{"current_key": "CI_ONLY_NOT_A_REAL_API_KEY"}],
+              "services": {"appinvite_service": {"other_platform_oauth_client": []}}
+            }],
             "configuration_version": "1"
           }
           JSON
-      - name: Generate debug signing fingerprints
-        run: ./gradlew signingReport --no-daemon
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon
-      - name: Upload debug APK
+      - name: Upload Firebase-connected debug APK
+        if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: fayoum-ride-debug-apk
+          name: fayoum-ride-firebase-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Mark build as compile-only
+        if: ${{ env.GOOGLE_SERVICES_JSON == '' }}
+        run: echo "Compile check passed only. No Firebase-connected APK was published; add Actions secret GOOGLE_SERVICES_JSON."
 
   firestore-rules:
     name: Firestore security rules tests
