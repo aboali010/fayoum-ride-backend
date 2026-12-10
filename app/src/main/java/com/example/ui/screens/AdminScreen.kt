@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminStats
 import com.example.data.CombinedDriverAdminRow
+import com.example.data.SupportTicketFs
 import com.example.data.VehicleTier
 import com.example.ui.FayoumUiState
 import com.example.ui.UiStrings
@@ -58,6 +59,10 @@ fun AdminScreen(
     onSelectFilter: (String) -> Unit,
     onApproveDriver: (String) -> Unit,
     onSuspendDriver: (String) -> Unit,
+    supportTickets: List<SupportTicketFs>,
+    onResolveSupportTicket: (String) -> Unit,
+    onReviewDocuments: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenDocument: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val filteredDrivers = when (state.adminFilterStatus) {
@@ -177,8 +182,57 @@ fun AdminScreen(
                         isArabic = state.isArabic,
                         strings = strings,
                         onApprove = { onApproveDriver(driverId) },
-                        onSuspend = { onSuspendDriver(driverId) }
+                        onSuspend = { onSuspendDriver(driverId) },
+                        onReviewDocuments = { approved -> onReviewDocuments(driverId, approved) },
+                        onOpenDocument = onOpenDocument
                     )
+                }
+            }
+
+            item {
+                Text(
+                    text = if (state.isArabic) "الشكاوى ورسائل الدعم" else "Support tickets",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = OasisTeal
+                )
+            }
+
+            val openTickets = supportTickets.filter { it.status == "open" }
+            if (openTickets.isEmpty()) {
+                item {
+                    Text(
+                        text = if (state.isArabic) "لا توجد شكاوى مفتوحة" else "No open support tickets",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                items(openTickets, key = { it.id }) { ticket ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(ticket.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "${ticket.userName} • ${ticket.userRole}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(ticket.message, style = MaterialTheme.typography.bodyMedium)
+                            OutlinedButton(
+                                onClick = { onResolveSupportTicket(ticket.id) },
+                                modifier = Modifier.fillMaxWidth().testTag("resolve_ticket_${ticket.id}")
+                            ) {
+                                Text(if (state.isArabic) "تمت المعالجة" else "Mark resolved")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -221,7 +275,9 @@ private fun AdminDriverCard(
     isArabic: Boolean,
     strings: UiStrings,
     onApprove: () -> Unit,
-    onSuspend: () -> Unit
+    onSuspend: () -> Unit,
+    onReviewDocuments: (Boolean) -> Unit = {},
+    onOpenDocument: (String) -> Unit = {}
 ) {
     val driver = row.driver
     val license = row.license
@@ -339,6 +395,68 @@ private fun AdminDriverCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            val documents = row.documents
+            Text(
+                text = if (isArabic) {
+                    "المستندات: " + when (documents?.status) {
+                        "approved" -> "معتمدة ✓"
+                        "rejected" -> "مرفوضة"
+                        "pending" -> "تحت المراجعة"
+                        else -> "لم تُرفع بعد"
+                    }
+                } else {
+                    "Documents: " + when (documents?.status) {
+                        "approved" -> "approved ✓"
+                        "rejected" -> "rejected"
+                        "pending" -> "pending review"
+                        else -> "not uploaded"
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (documents != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (documents.driverLicensePath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.driverLicensePath) },
+                            modifier = Modifier.weight(1f).testTag("view_driver_license_$driverId")
+                        ) { Text(if (isArabic) "رخصة القيادة" else "Licence", maxLines = 1) }
+                    }
+                    if (documents.vehicleLicensePath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.vehicleLicensePath) },
+                            modifier = Modifier.weight(1f).testTag("view_vehicle_license_$driverId")
+                        ) { Text(if (isArabic) "رخصة العربية" else "Vehicle", maxLines = 1) }
+                    }
+                    if (documents.nationalIdPath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.nationalIdPath) },
+                            modifier = Modifier.weight(1f).testTag("view_national_id_$driverId")
+                        ) { Text(if (isArabic) "البطاقة" else "ID", maxLines = 1) }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onReviewDocuments(true) },
+                        enabled = documents.status != "approved",
+                        modifier = Modifier.weight(1f).testTag("approve_documents_$driverId")
+                    ) { Text(if (isArabic) "اعتماد المستندات" else "Approve docs", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { onReviewDocuments(false) },
+                        enabled = documents.status != "rejected",
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RejectRed),
+                        modifier = Modifier.weight(1f).testTag("reject_documents_$driverId")
+                    ) { Text(if (isArabic) "رفض المستندات" else "Reject docs", maxLines = 1) }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,7 +48,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +62,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import com.example.data.DriverDocumentsFs
 import com.example.data.DriverProfileFs
+import com.example.data.DriverLocationService
 import com.example.data.FayoumCatalog
 import com.example.data.FayoumPlace
 import com.example.data.LocationHelper
@@ -104,10 +110,26 @@ fun DriverScreen(
     onMarkArrived: (String) -> Unit,
     onStartRide: (String) -> Unit,
     onCompleteRide: (String) -> Unit,
+    onCancelRide: (String) -> Unit,
+    supportFeedback: String?,
+    isSupportSending: Boolean,
+    onSubmitSupportTicket: (String, String) -> Unit,
+    driverDocuments: DriverDocumentsFs? = null,
+    onUploadDocument: (String, Uri) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var shouldGoOnlineAfterPermission by remember { mutableStateOf(false) }
+    var showLocationDisclosure by remember { mutableStateOf(false) }
+
+    LaunchedEffect(driverProfile?.status, driverProfile?.online) {
+        if (driverProfile?.status == "approved" && driverProfile.online) {
+            DriverLocationService.start(context)
+        } else {
+            DriverLocationService.stop(context)
+        }
+    }
 
     fun fetchDriverGps() {
         scope.launch {
@@ -124,9 +146,21 @@ fun DriverScreen(
         val granted = grants.values.any { it }
         if (granted) {
             fetchDriverGps()
+            if (shouldGoOnlineAfterPermission) {
+                shouldGoOnlineAfterPermission = false
+                onToggleOnline(true)
+            }
         } else {
+            shouldGoOnlineAfterPermission = false
             onGpsLocationError(true)
         }
+    }
+
+    val nearbySearchingRides = searchingRides.filter { ride ->
+        val lat = driverProfile?.lat ?: state.driverHubPlace.lat
+        val lng = driverProfile?.lng ?: state.driverHubPlace.lng
+        FayoumCatalog.haversineKm(lat, lng, ride.fromLat, ride.fromLng) <=
+            FayoumCatalog.DRIVER_DISPATCH_RADIUS_KM
     }
 
     val activeTrip = driverRides.firstOrNull {
@@ -147,6 +181,50 @@ fun DriverScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        if (showLocationDisclosure) {
+            AlertDialog(
+                onDismissRequest = { showLocationDisclosure = false },
+                title = {
+                    Text(if (state.isArabic) "مشاركة موقعك أثناء الاتصال" else "Location sharing while online")
+                },
+                text = {
+                    Text(
+                        if (state.isArabic) {
+                            "لما تشغّل أونلاين، مشوار الفيوم بيستخدم موقعك عشان يوصّلك بطلبات قريبة ويحدّث مكانك أثناء الرحلة، حتى لو التطبيق في الخلفية. هيظهر إشعار مستمر طول ما أنت أونلاين، وتقدر توقف مشاركة الموقع بإيقاف حالة أونلاين. استخدم الميزة وقت الشغل بس."
+                        } else {
+                            "When you go online, Fayoum Ride uses your location to match nearby requests and update your position during work, including while the app is in the background. An ongoing notification is shown while you are online. Turn off Online to stop sharing. Use this feature only while working."
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showLocationDisclosure = false
+                            if (LocationHelper.hasLocationPermission(context)) {
+                                fetchDriverGps()
+                                onToggleOnline(true)
+                            } else {
+                                shouldGoOnlineAfterPermission = true
+                                permissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (state.isArabic) "موافق ومتابعة" else "Agree and continue")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLocationDisclosure = false }) {
+                        Text(if (state.isArabic) "مش دلوقتي" else "Not now")
+                    }
+                }
+            )
+        }
+
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 640.dp)
@@ -231,7 +309,13 @@ fun DriverScreen(
                                 }
                                 Switch(
                                     checked = driverProfile?.online == true,
-                                    onCheckedChange = onToggleOnline,
+                                    onCheckedChange = { enabled ->
+                                        if (!enabled) {
+                                            onToggleOnline(false)
+                                        } else {
+                                            showLocationDisclosure = true
+                                        }
+                                    },
                                     modifier = Modifier.testTag("driver_online_switch")
                                 )
                             }
@@ -476,6 +560,17 @@ fun DriverScreen(
                                     Text(strings.completeRide)
                                 }
                             }
+                            if (activeTrip.status in listOf("accepted", "arrived")) {
+                                OutlinedButton(
+                                    onClick = { onCancelRide(activeTrip.id) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("driver_cancel_ride_button")
+                                ) {
+                                    Text(strings.cancelRide)
+                                }
+                            }
                         }
                     }
                 }
@@ -489,7 +584,7 @@ fun DriverScreen(
                 )
             }
 
-            if (searchingRides.isEmpty()) {
+            if (nearbySearchingRides.isEmpty()) {
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -505,10 +600,10 @@ fun DriverScreen(
                     }
                 }
             } else {
-                items(searchingRides, key = { it.id }) { ride ->
+                items(nearbySearchingRides, key = { it.id }) { ride ->
                     val distToPickup = FayoumCatalog.haversineKm(
-                        state.driverHubPlace.lat,
-                        state.driverHubPlace.lng,
+                        driverProfile?.lat ?: state.driverHubPlace.lat,
+                        driverProfile?.lng ?: state.driverHubPlace.lng,
                         ride.fromLat,
                         ride.fromLng
                     )
@@ -561,7 +656,8 @@ fun DriverScreen(
                             )
                             Button(
                                 onClick = { onAcceptRide(ride.id) },
-                                enabled = isApproved && activeTrip == null,
+                                enabled = isApproved && driverProfile?.online == true &&
+                                    activeTrip == null && withinRange,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
@@ -819,6 +915,27 @@ fun DriverScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                DriverDocumentsCard(
+                    isArabic = state.isArabic,
+                    documents = driverDocuments,
+                    onUploadDocument = onUploadDocument
+                )
+            }
+
+            item {
+                ColloquialDictionaryCard(isArabic = state.isArabic)
+            }
+
+            item {
+                SupportTicketCard(
+                    isArabic = state.isArabic,
+                    feedback = supportFeedback,
+                    isSending = isSupportSending,
+                    onSubmit = onSubmitSupportTicket
+                )
             }
         }
     }

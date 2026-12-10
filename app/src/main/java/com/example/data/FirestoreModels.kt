@@ -41,6 +41,7 @@ data class DriverProfileFs(
     val online: Boolean = false,
     val lat: Double = 29.3084,
     val lng: Double = 30.8418,
+    val lastLocationAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -89,9 +90,38 @@ data class RideFs(
     val finishedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class SupportTicketFs(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userRole: String = "rider",
+    val subject: String = "",
+    val message: String = "",
+    val status: String = "open",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DriverDocumentsFs(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val driverLicensePath: String = "",
+    val vehicleLicensePath: String = "",
+    val nationalIdPath: String = "",
+    val status: String = "pending",
+    val reviewNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class CombinedDriverAdminRow(
     val driver: DriverProfileFs,
     val license: DriverLicenseFs?,
+    val documents: DriverDocumentsFs? = null,
     val avgRating: Double? = null,
     val ratedCount: Int = 0,
     val completedCount: Int = 0

@@ -36,6 +36,9 @@ object LocationHelper {
             }.getOrNull()
             val location = fresh ?: client.lastLocation.await()
                 ?: throw IllegalStateException("GPS_UNAVAILABLE")
+            if (LocationIntegrity.isMockLocation(location)) {
+                throw IllegalStateException("MOCK_LOCATION_REJECTED")
+            }
             location.latitude to location.longitude
         }
     }

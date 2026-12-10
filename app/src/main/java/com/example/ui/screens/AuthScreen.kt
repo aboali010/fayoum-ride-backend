@@ -23,10 +23,8 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -212,7 +210,7 @@ fun GoogleSignInScreen(
 }
 
 @Composable
-fun WhatsappVerificationScreen(
+fun GoogleProfileSetupScreen(
     googleEmail: String?,
     state: FayoumUiState,
     strings: UiStrings,
@@ -221,11 +219,8 @@ fun WhatsappVerificationScreen(
     onPhoneChange: (String) -> Unit,
     onNameChange: (String) -> Unit,
     onRoleChange: (String) -> Unit,
-    onRequestOtp: () -> Unit,
-    onRequestLocalFallback: () -> Unit,
-    onOtpChange: (String) -> Unit,
-    onVerifyOtp: () -> Unit,
-    onBackToPhone: () -> Unit,
+    onSaveProfile: () -> Unit,
+    onDeleteAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -247,27 +242,13 @@ fun WhatsappVerificationScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = onSignOutGoogle,
-                    modifier = Modifier.testTag("onboarding_signout_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                TextButton(onClick = onSignOutGoogle) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                     Spacer(modifier = Modifier.size(6.dp))
                     Text(strings.signOut)
                 }
-                OutlinedButton(
-                    onClick = onToggleLanguage,
-                    modifier = Modifier.testTag("language_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                OutlinedButton(onClick = onToggleLanguage) {
+                    Icon(Icons.Rounded.Language, contentDescription = null)
                     Spacer(modifier = Modifier.size(6.dp))
                     Text(if (state.isArabic) "English" else "العربية")
                 }
@@ -282,19 +263,14 @@ fun WhatsappVerificationScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = null)
                         Text(
                             text = "${strings.googleSignedInAs} $googleEmail",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            style = MaterialTheme.typography.bodyMedium
                         )
                     }
                 }
@@ -302,9 +278,7 @@ fun WhatsappVerificationScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -312,220 +286,84 @@ fun WhatsappVerificationScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (state.otpPendingPhone == null) {
+                    Text(
+                        text = if (state.isArabic) "أهلاً بك في مشوار الفيوم" else "Welcome to Fayoum Ride",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (state.isArabic)
+                            "تم تسجيل دخولك بحساب Google. أكمل بياناتك للبدء؛ لا نطلب OTP ولا نفرض رسوم تسجيل."
+                        else
+                            "You are signed in with Google. Complete your profile to start. No OTP and no registration fee.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = state.nameInput,
+                        onValueChange = onNameChange,
+                        label = { Text(if (state.isArabic) "الاسم" else "Name") },
+                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("name_input")
+                    )
+                    OutlinedTextField(
+                        value = state.phoneInput,
+                        onValueChange = onPhoneChange,
+                        label = { Text(if (state.isArabic) "رقم الهاتف (اختياري)" else "Phone (optional)") },
+                        placeholder = { Text("01xxxxxxxxx") },
+                        leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("phone_input")
+                    )
+                    Text(
+                        text = if (state.isArabic) "نوع الحساب" else "Account type",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.roleInput == "rider",
+                            onClick = { onRoleChange("rider") },
+                            label = { Text(strings.roleRider) },
+                            modifier = Modifier.weight(1f).testTag("role_rider_chip")
+                        )
+                        FilterChip(
+                            selected = state.roleInput == "driver",
+                            onClick = { onRoleChange("driver") },
+                            label = { Text(strings.roleDriver) },
+                            modifier = Modifier.weight(1f).testTag("role_driver_chip")
+                        )
+                    }
+                    if (state.authError != null) {
                         Text(
-                            text = strings.whatsappStepTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            text = state.authError,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
                         )
-                        Text(
-                            text = strings.whatsappStepSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        OutlinedTextField(
-                            value = state.phoneInput,
-                            onValueChange = onPhoneChange,
-                            label = { Text(strings.phoneLabel) },
-                            placeholder = { Text(strings.phonePlaceholder) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.PhoneAndroid, contentDescription = null)
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("phone_input")
-                        )
-
-                        OutlinedTextField(
-                            value = state.nameInput,
-                            onValueChange = onNameChange,
-                            label = { Text(strings.nameLabel) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Person, contentDescription = null)
-                            },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("name_input")
-                        )
-
-                        Text(
-                            text = strings.roleLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            FilterChip(
-                                selected = state.roleInput == "rider",
-                                onClick = { onRoleChange("rider") },
-                                label = { Text(strings.roleRider) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Person, contentDescription = null)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("role_rider_chip")
+                    }
+                    DeleteAccountButton(
+                        isArabic = state.isArabic,
+                        isDeleting = state.isDeletingAccount,
+                        feedback = state.accountFeedback,
+                        onDeleteAccount = onDeleteAccount
+                    )
+                    Button(
+                        onClick = onSaveProfile,
+                        enabled = !state.isAuthLoading,
+                        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save_profile_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (state.isAuthLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp
                             )
-                            FilterChip(
-                                selected = state.roleInput == "driver",
-                                onClick = { onRoleChange("driver") },
-                                label = { Text(strings.roleDriver) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.DirectionsCar, contentDescription = null)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("role_driver_chip")
-                            )
-                        }
-
-                        if (state.authError != null) {
-                            Text(
-                                text = state.authError,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-
-                        Button(
-                            onClick = onRequestOtp,
-                            enabled = !state.isAuthLoading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("send_otp_button"),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            if (state.isAuthLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Text(strings.sendOtp)
-                            }
-                        }
-
-                        if (state.showLocalOtpFallback) {
-                            OutlinedButton(
-                                onClick = onRequestLocalFallback,
-                                enabled = !state.isAuthLoading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("local_otp_fallback_button"),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Text(
-                                    if (state.isArabic) {
-                                        "دخول بكود تجريبي محلي (بدون واتساب)"
-                                    } else {
-                                        "Use Local Test Code (Offline)"
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = strings.otpTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        if (state.generatedOtpPreview != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = if (state.isLocalTestOtp) {
-                                                if (state.isArabic) "كود تجريبي محلي (وضع أوفلاين):" else "Local Test Code (Offline mode):"
-                                            } else {
-                                                strings.otpSimulatedBanner
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                    Text(
-                                        text = state.generatedOtpPreview,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = state.otpCodeInput,
-                            onValueChange = onOtpChange,
-                            label = { Text(strings.otpHint) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Lock, contentDescription = null)
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("otp_input")
-                        )
-
-                        if (state.authError != null) {
-                            Text(
-                                text = state.authError,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-
-                        Button(
-                            onClick = onVerifyOtp,
-                            enabled = !state.isAuthLoading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("verify_otp_button"),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            if (state.isAuthLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Text(strings.verifyOtp)
-                            }
-                        }
-
-                        TextButton(
-                            onClick = onBackToPhone,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Text(strings.backToPhone)
+                        } else {
+                            Text(if (state.isArabic) "ابدأ مجاناً" else "Continue for free")
                         }
                     }
                 }

@@ -71,7 +71,9 @@ data class VehicleQuote(
 data class RideQuote(
     val km: Double,
     val durationMin: Int,
-    val options: List<VehicleQuote>
+    val options: List<VehicleQuote>,
+    /** true when km/durationMin come from road routing instead of the straight-line estimate. */
+    val isRoadRoute: Boolean = false
 )
 
 object FayoumCatalog {

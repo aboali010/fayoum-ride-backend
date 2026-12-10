@@ -149,7 +149,7 @@ fun FayoumOasisMap(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(275.dp)
+                    .height(210.dp)
                     .background(
                         Brush.linearGradient(
                             colors = listOf(

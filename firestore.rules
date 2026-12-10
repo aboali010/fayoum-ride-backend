@@ -39,6 +39,27 @@ service cloud.firestore {
              get(/databases/$(database)/documents/drivers/$(uid)).data.status == 'approved';
     }
 
+    function isOnlineApprovedDriver(uid) {
+      return isApprovedDriver(uid) &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.online == true;
+    }
+
+    function hasFreshDriverLocation(uid) {
+      return isOnlineApprovedDriver(uid) &&
+             ('lastLocationAt' in get(/databases/$(database)/documents/drivers/$(uid)).data) &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt is timestamp &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt <= request.time &&
+             get(/databases/$(database)/documents/drivers/$(uid)).data.lastLocationAt > request.time - duration.value(150, 's');
+    }
+
+    // Local planar approximation for Fayoum; acceptance is denied beyond 6 km.
+    function isWithinDispatchRadius(uid, ride) {
+      let driver = get(/databases/$(database)/documents/drivers/$(uid)).data;
+      let dx = (driver.lng - ride.fromLng) * 96.0;
+      let dy = (driver.lat - ride.fromLat) * 111.0;
+      return dx * dx + dy * dy <= 36.0;
+    }
+
     function isValidCreateTimestamps(data) {
       return data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -69,7 +90,8 @@ service cloud.firestore {
              data.status in ['pending', 'approved', 'suspended'] &&
              data.online is bool &&
              data.lat is number && data.lat >= 28.0 && data.lat <= 32.0 &&
-             data.lng is number && data.lng >= 29.0 && data.lng <= 33.0;
+             data.lng is number && data.lng >= 29.0 && data.lng <= 33.0 &&
+             (!('lastLocationAt' in data) || data.lastLocationAt is timestamp);
     }
 
     function isValidDriverLicense(data) {
@@ -113,7 +135,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminEmail());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
@@ -122,6 +144,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'name', 'phone', 'role', 'phoneVerified', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming()) &&
+                       incoming().phoneVerified == false &&
                        isValidCreateTimestamps(incoming());
 
       allow update: if isSignedIn() &&
@@ -132,10 +155,14 @@ service cloud.firestore {
                        isValidUpdateTimestamp(incoming()) &&
                        (
                          isAdmin() ||
-                         (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'phoneVerified', 'updatedAt']))
+                         (request.auth.uid == userId &&
+                          incoming().phoneVerified == existing().phoneVerified &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'updatedAt']))
                        );
 
-      allow delete: if false;
+      // Account deletion: a user may delete their own profile document.
+      allow delete: if isSignedIn() && isValidId(userId) &&
+                       (request.auth.uid == userId || isAdmin());
     }
 
     match /drivers/{driverId} {
@@ -147,7 +174,7 @@ service cloud.firestore {
 
       allow list: if isSignedIn() && (
         resource.data.driverId == request.auth.uid ||
-        isAdminEmail() ||
+        isAdmin() ||
         (resource.data.status == 'approved' && resource.data.online == true)
       );
 
@@ -180,16 +207,17 @@ service cloud.firestore {
                            request.auth.uid == driverId &&
                            existing().status == 'approved' &&
                            incoming().status == existing().status &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lat', 'lng', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lat', 'lng', 'lastLocationAt', 'updatedAt'])
                          )
                        );
 
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(driverId) &&
+                       (request.auth.uid == driverId || isAdmin());
     }
 
     match /driver_licenses/{driverId} {
       allow get: if isSignedIn() && isValidId(driverId) && (request.auth.uid == driverId || isAdmin());
-      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdminEmail());
+      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(driverId) &&
@@ -214,7 +242,123 @@ service cloud.firestore {
                          )
                        );
 
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(driverId) &&
+                       (request.auth.uid == driverId || isAdmin());
+    }
+
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(ticketId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().userName is string &&
+                       incoming().userName.size() <= 80 &&
+                       incoming().userRole in ['rider', 'driver'] &&
+                       incoming().subject is string &&
+                       incoming().subject.size() >= 4 &&
+                       incoming().subject.size() <= 100 &&
+                       incoming().message is string &&
+                       incoming().message.size() >= 10 &&
+                       incoming().message.size() <= 2000 &&
+                       incoming().status == 'open' &&
+                       incoming().keys().hasOnly(['userId', 'userName', 'userRole', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isAdmin() &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       incoming().status in ['open', 'resolved'] &&
+                       isValidUpdateTimestamp(incoming());
+
+      allow delete: if isSignedIn() &&
+                       (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Atomic per-driver lock: a driver cannot accept a second active ride.
+    match /active_rides/{ownerId} {
+      allow get: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       request.auth.uid == ownerId &&
+                       incoming().ownerId == ownerId &&
+                       incoming().rideId is string &&
+                       incoming().role == 'driver' &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       !exists(/databases/$(database)/documents/active_rides/$(ownerId)) &&
+                       getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId == ownerId &&
+                       getAfter(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'accepted';
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status in ['completed', 'cancelled'] &&
+                       (
+                         resource.data.ownerId == request.auth.uid ||
+                         isAdmin() ||
+                         (
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status == 'cancelled' &&
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.riderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.driverId == ownerId
+                         )
+                       );
+    }
+
+    // Driver document metadata; the files themselves live in Cloud Storage
+    // under driver_documents/{uid}/... (see storage.rules).
+    match /driver_documents/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId) &&
+                    (request.auth.uid == driverId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.driverId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() && isValidId(driverId) &&
+                       request.auth.uid == driverId &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasOnly(['driverId', 'driverLicensePath', 'vehicleLicensePath', 'nationalIdPath', 'status', 'reviewNote', 'createdAt', 'updatedAt']) &&
+                       isValidCreateTimestamps(incoming());
+
+      allow update: if isSignedIn() && isValidId(driverId) &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUpdateTimestamp(incoming()) &&
+                       (
+                         // Driver (re-)uploads: paths change, review resets to pending.
+                         (request.auth.uid == driverId &&
+                          incoming().status == 'pending' &&
+                          incoming().diff(existing()).affectedKeys()
+                            .hasOnly(['driverLicensePath', 'vehicleLicensePath', 'nationalIdPath', 'status', 'updatedAt']))
+                         ||
+                         // Admin review decision.
+                         (isAdmin() &&
+                          incoming().status in ['pending', 'approved', 'rejected'] &&
+                          incoming().diff(existing()).affectedKeys()
+                            .hasOnly(['status', 'reviewNote', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(driverId) &&
+                       (request.auth.uid == driverId || isAdmin());
+    }
+
+    // FCM registration tokens, one document per user. Only the owner (and
+    // the Cloud Functions sender via Admin SDK) can access a token.
+    match /fcm_tokens/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+                    (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create, update: if isSignedIn() && isValidId(userId) &&
+                               request.auth.uid == userId &&
+                               incoming().keys().hasOnly(['token', 'platform', 'updatedAt']) &&
+                               incoming().token is string &&
+                               incoming().token.size() >= 10 &&
+                               incoming().token.size() <= 4096 &&
+                               incoming().platform == 'android' &&
+                               isValidUpdateTimestamp(incoming());
+      allow delete: if isSignedIn() && isValidId(userId) &&
+                       (request.auth.uid == userId || isAdmin());
     }
 
     match /rides/{rideId} {
@@ -222,14 +366,14 @@ service cloud.firestore {
         isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        resource.data.status == 'searching'
+        (resource.data.status == 'searching' && hasFreshDriverLocation(request.auth.uid))
       );
 
       allow list: if isSignedIn() && (
-        isAdminEmail() ||
+        isAdmin() ||
         resource.data.riderId == request.auth.uid ||
         (('driverId' in resource.data) && resource.data.driverId == request.auth.uid) ||
-        resource.data.status == 'searching'
+        (resource.data.status == 'searching' && hasFreshDriverLocation(request.auth.uid))
       );
 
       allow create: if isSignedIn() &&
@@ -244,6 +388,8 @@ service cloud.firestore {
                        incoming().keys().hasAll(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['riderId', 'riderName', 'fromName', 'toName', 'fromLat', 'fromLng', 'toLat', 'toLng', 'vehicle', 'price', 'commission', 'status', 'createdAt', 'updatedAt']) &&
                        isValidRide(incoming()) &&
+                       incoming().commission >= incoming().price * 0.05 - 0.01 &&
+                       incoming().commission <= incoming().price * 0.05 + 0.01 &&
                        isValidCreateTimestamps(incoming());
 
       allow update: if isSignedIn() &&
@@ -256,11 +402,13 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            existing().riderId == request.auth.uid &&
-                           existing().status == 'searching' &&
+                           existing().status in ['searching', 'accepted', 'arrived'] &&
                            incoming().status == 'cancelled' &&
                            ('finishedAt' in incoming()) &&
                            incoming().finishedAt is timestamp &&
                            incoming().finishedAt <= request.time &&
+                           (!('driverId' in existing()) ||
+                            !existsAfter(/databases/$(database)/documents/active_rides/$(existing().driverId))) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])
                          ) ||
                          (
@@ -283,8 +431,33 @@ service cloud.firestore {
                            ('acceptedAt' in incoming()) &&
                            incoming().acceptedAt is timestamp &&
                            incoming().acceptedAt <= request.time &&
-                           isApprovedDriver(request.auth.uid) &&
+                           hasFreshDriverLocation(request.auth.uid) &&
+                           isWithinDispatchRadius(request.auth.uid, incoming()) &&
+                           !exists(/databases/$(database)/documents/active_rides/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.rideId == rideId &&
+                           getAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)).data.role == 'driver' &&
+                           get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.vehicleType == incoming().vehicle &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'status', 'acceptedAt', 'updatedAt'])
+                         ) ||
+                         (
+                           // Account deletion anonymization: rider erases their
+                           // display name from finished rides; the ride record
+                           // itself is retained for the counterparty/fraud audit.
+                           existing().riderId == request.auth.uid &&
+                           existing().status in ['completed', 'cancelled'] &&
+                           incoming().status == existing().status &&
+                           incoming().riderName == 'Deleted user' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['riderName', 'updatedAt'])
+                         ) ||
+                         (
+                           ('driverId' in existing()) &&
+                           existing().driverId == request.auth.uid &&
+                           existing().status in ['completed', 'cancelled'] &&
+                           incoming().status == existing().status &&
+                           incoming().driverId == existing().driverId &&
+                           ('driverName' in incoming()) &&
+                           incoming().driverName == 'Deleted driver' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverName', 'updatedAt'])
                          ) ||
                          (
                            ('driverId' in existing()) &&
@@ -293,12 +466,18 @@ service cloud.firestore {
                            (
                              (existing().status == 'accepted' && incoming().status == 'arrived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
                              (existing().status == 'arrived' && incoming().status == 'started' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
+                             (existing().status == 'started' && incoming().status == 'completed' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt'])) ||
+                             (existing().status in ['accepted', 'arrived'] && incoming().status == 'cancelled' && ('finishedAt' in incoming()) && incoming().finishedAt is timestamp && incoming().finishedAt <= request.time && !existsAfter(/databases/$(database)/documents/active_rides/$(request.auth.uid)) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finishedAt', 'updatedAt']))
                            )
                          )
                        );
 
-      allow delete: if false;
+      // A rider may delete their own still-searching request outright;
+      // finished rides are anonymized instead of deleted (see update rules).
+      allow delete: if isSignedIn() && isValidId(rideId) &&
+                       (isAdmin() ||
+                        (resource.data.riderId == request.auth.uid &&
+                         resource.data.status == 'searching'));
     }
   }
 }

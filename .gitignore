@@ -12,3 +12,12 @@
 *.aab
 .env
 *-debug.log
+
+
+# Firebase project config and private signing credentials
+google-services.json
+**/google-services.json
+*.jks
+*.keystore
+service-account*.json
+firebase-adminsdk-*.json

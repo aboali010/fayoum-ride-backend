@@ -3,7 +3,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.secrets)
     alias(libs.plugins.google.services)
 }
 
@@ -12,25 +11,16 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.fayoumride.kxmpzq"
+        applicationId = "com.fayoumride.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
     }
 
-    signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Gradle generates and manages the standard local debug keystore.
         }
         release {
             isMinifyEnabled = false
@@ -51,10 +41,6 @@ android {
         buildConfig = true
     }
 
-    secrets {
-        propertiesFileName = ".env"
-        defaultPropertiesFileName = ".env.example"
-    }
 }
 
 dependencies {
@@ -80,6 +66,13 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.messaging)
+    implementation(libs.firebase.functions)
+    implementation(libs.firebase.storage)
+    implementation(libs.firebase.crashlytics)
+    implementation(libs.firebase.appcheck)
+    implementation(libs.firebase.appcheck.playintegrity)
+    debugImplementation(libs.firebase.appcheck.debug)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)

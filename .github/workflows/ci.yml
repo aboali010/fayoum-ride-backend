@@ -1,0 +1,94 @@
+name: Build and Security Tests
+
+on:
+  push:
+    branches:
+      - main
+      - security-and-free-onboarding
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fayoum-ride-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-build:
+    name: Android debug build
+    runs-on: ubuntu-latest
+    env:
+      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Create Firebase config from repository secret
+        if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = json.loads(Path("app/google-services.json").read_text())
+          assert p["project_info"]["project_id"] == "fayoum-ride", "Wrong Firebase project"
+          assert any(c["client_info"]["android_client_info"]["package_name"] == "com.fayoumride.app" for c in p["client"]), "Missing Android app com.fayoumride.app"
+          print("Verified Firebase project and Android package.")
+          PY
+      - name: Provide CI-only config when real Firebase secret is not configured
+        if: ${{ env.GOOGLE_SERVICES_JSON == '' }}
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "fayoum-ride-ci", "storage_bucket": "fayoum-ride-ci.appspot.com"},
+            "client": [{
+              "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.fayoumride.app"}},
+              "api_key": [{"current_key": "CI_ONLY_NOT_A_REAL_API_KEY"}],
+              "services": {"appinvite_service": {"other_platform_oauth_client": []}}
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Upload Firebase-connected debug APK
+        if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fayoum-ride-firebase-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Mark build as compile-only
+        if: ${{ env.GOOGLE_SERVICES_JSON == '' }}
+        run: echo "Compile check passed only. No Firebase-connected APK was published; add Actions secret GOOGLE_SERVICES_JSON."
+
+  firestore-rules:
+    name: Firestore security rules tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install test dependencies
+        run: npm install --no-save --package-lock=false @firebase/rules-unit-testing@4.0.1 firebase@11.10.0 firebase-tools@14.15.2
+      - name: Run Firestore emulator tests
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"

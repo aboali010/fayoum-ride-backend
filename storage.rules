@@ -1,0 +1,30 @@
+rules_version = '2';
+// Driver identity/licence documents are private: only the owning driver and
+// the verified admin can read them. Uploads are images/PDF up to 10 MB.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'hassanqatry6@gmail.com';
+    }
+    function isValidDocument() {
+      return request.resource.size < 10 * 1024 * 1024 &&
+             request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf');
+    }
+    match /driver_documents/{driverId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == driverId || isAdmin());
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == driverId &&
+                               fileName in ['driver_license', 'vehicle_license', 'national_id'] &&
+                               isValidDocument();
+      allow delete: if isSignedIn() && (request.auth.uid == driverId || isAdmin());
+    }
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

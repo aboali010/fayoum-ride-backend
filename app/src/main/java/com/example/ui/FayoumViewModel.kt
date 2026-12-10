@@ -1,10 +1,12 @@
 package com.example.ui
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminStats
 import com.example.data.CombinedDriverAdminRow
+import com.example.data.DriverDocumentsFs
 import com.example.data.DriverLicenseFs
 import com.example.data.DriverProfileFs
 import com.example.data.FayoumCatalog
@@ -12,6 +14,8 @@ import com.example.data.FayoumPlace
 import com.example.data.FirestoreRideRepository
 import com.example.data.RideFs
 import com.example.data.RideQuote
+import com.example.data.RoutingService
+import com.example.data.SupportTicketFs
 import com.example.data.UserProfileFs
 import com.example.data.VehicleTier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -49,15 +53,10 @@ sealed interface FsUiState<out T> {
 data class FayoumUiState(
     val isArabic: Boolean = true,
     val activeTab: MainTab = MainTab.RIDER,
-    // WhatsApp OTP onboarding fields (post-Google-Sign-In)
+    // Google profile onboarding fields
     val phoneInput: String = "",
     val nameInput: String = "",
     val roleInput: String = "rider",
-    val otpCodeInput: String = "",
-    val otpPendingPhone: String? = null,
-    val generatedOtpPreview: String? = null,
-    val isLocalTestOtp: Boolean = false,
-    val showLocalOtpFallback: Boolean = false,
     val isAuthLoading: Boolean = false,
     val authError: String? = null,
     // Rider fields
@@ -89,7 +88,12 @@ data class FayoumUiState(
     val adminFilterStatus: String = "pending",
     val adminFeedback: String? = null,
     // Stream error banner
-    val streamError: String? = null
+    val streamError: String? = null,
+    val supportFeedback: String? = null,
+    val isSupportSending: Boolean = false,
+    // Account deletion
+    val isDeletingAccount: Boolean = false,
+    val accountFeedback: String? = null
 )
 
 class FayoumViewModel(
@@ -133,6 +137,10 @@ class FayoumViewModel(
         repository.observeDriverLicense(currentUserId)
             .resilientState(null, "Error observing driver license")
 
+    val currentDriverDocuments: StateFlow<DriverDocumentsFs?> =
+        repository.observeDriverDocuments(currentUserId)
+            .resilientState(null, "Error observing driver documents")
+
     val riderRides: StateFlow<List<RideFs>> =
         repository.observeRiderRides(currentUserId)
             .resilientState(emptyList(), "Error observing rider rides")
@@ -161,12 +169,29 @@ class FayoumViewModel(
     private val adminRides: Flow<List<RideFs>> =
         if (isAdmin) repository.observeAllRides() else flowOf(emptyList())
 
+    private val adminDocuments: Flow<List<DriverDocumentsFs>> =
+        if (isAdmin) repository.observeAllDriverDocuments() else flowOf(emptyList())
+
+    val supportTickets: StateFlow<List<SupportTicketFs>> =
+        if (isAdmin) {
+            repository.observeSupportTickets()
+                .resilientState(emptyList(), "Error observing support tickets")
+        } else {
+            flowOf<List<SupportTicketFs>>(emptyList()).stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                emptyList()
+            )
+        }
+
     val combinedAdminDrivers: StateFlow<List<CombinedDriverAdminRow>> = combine(
         adminDrivers,
         adminLicenses,
-        adminRides
-    ) { drivers, licenses, rides ->
+        adminRides,
+        adminDocuments
+    ) { drivers, licenses, rides, documents ->
         val licenseByDriverId = licenses.associateBy { it.driverId.ifEmpty { it.id } }
+        val documentsByDriverId = documents.associateBy { it.driverId.ifEmpty { it.id } }
         val ridesByDriverId = rides.filter { !it.driverId.isNullOrBlank() }.groupBy { it.driverId!! }
         drivers.map { driver ->
             val key = driver.driverId.ifEmpty { driver.id }
@@ -177,6 +202,7 @@ class FayoumViewModel(
             CombinedDriverAdminRow(
                 driver = driver,
                 license = licenseByDriverId[key],
+                documents = documentsByDriverId[key],
                 avgRating = avg,
                 ratedCount = ratedTrips.size,
                 completedCount = completedTrips.size
@@ -204,6 +230,7 @@ class FayoumViewModel(
     }.resilientState(AdminStats(), "Error observing admin stats")
 
     init {
+        refreshRouteEstimate()
         viewModelScope.launch {
             currentDriverLicense.collect { lic ->
                 if (lic != null && !didPrefillDriverForm) {
@@ -263,8 +290,6 @@ class FayoumViewModel(
         }
     }
 
-    // --- WhatsApp OTP Onboarding Actions ---
-
     fun updatePhoneInput(phone: String) {
         _uiState.update { it.copy(phoneInput = phone, authError = null) }
     }
@@ -277,180 +302,52 @@ class FayoumViewModel(
         _uiState.update { it.copy(roleInput = role, authError = null) }
     }
 
-    fun updateOtpInput(code: String) {
-        _uiState.update { it.copy(otpCodeInput = code, authError = null) }
-    }
-
-    fun requestOtp() {
+    fun saveGoogleProfile() {
         val state = _uiState.value
-        _uiState.update {
-            it.copy(
-                isAuthLoading = true,
-                authError = null,
-                showLocalOtpFallback = false
-            )
-        }
-        viewModelScope.launch {
-            val result = repository.requestOtp(state.phoneInput)
-            result.onSuccess { cleanPhone ->
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        otpPendingPhone = cleanPhone,
-                        // LRM (\u200E) prevents RTL bidirectional text from flipping '+' to the right side
-                        generatedOtpPreview = "\u200E+2$cleanPhone",
-                        isLocalTestOtp = false,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
-                        authError = null
-                    )
-                }
-            }.onFailure { err ->
-                val code = err.message.orEmpty()
-                val canOfferLocalFallback = code != "INVALID_PHONE"
-                val msg = when {
-                    code == "INVALID_PHONE" -> if (state.isArabic) {
-                        "رقم الموبايل مش مظبوط، لازم يبدأ بـ 01 ويكون 11 رقم"
-                    } else {
-                        "Invalid phone number. Enter an 11-digit Egyptian number starting with 01."
-                    }
-                    code == "MISSING_AKEDLY_CONFIG" -> if (state.isArabic) {
-                        "مفاتيح الواتساب (AKEDLY_API_KEY و AKEDLY_PIPELINE_ID) مش متضافة في Secrets. تقدر تضيفهم أو تجرب الدخول بكود تجريبي محلي تحت."
-                    } else {
-                        "Akedly keys are missing in Secrets. Add them or use the local test code below."
-                    }
-                    code == "AKEDLY_KEY_EQUALS_PIPELINE" -> if (state.isArabic) {
-                        "أنت حاطط رقم الـ Pipeline ID مكان الـ API Key! هات مفتاح API Key الحقيقي من لوحة Akedly (Developers -> API keys) وحطه في AKEDLY_API_KEY في Secrets."
-                    } else {
-                        "AKEDLY_API_KEY cannot be the same as AKEDLY_PIPELINE_ID. Copy your API Key from Akedly Developers -> API keys into Secrets."
-                    }
-                    code.startsWith("AKEDLY_API:401:") -> {
-                        val details = code.removePrefix("AKEDLY_API:401:")
-                        if (state.isArabic) {
-                            "مفتاح AKEDLY_API_KEY مرفوض من Akedly (401: $details). اتأكد إنك حاطط القيم صح في Secrets، أو استخدم الكود التجريبي المحلي تحت."
-                        } else {
-                            "Akedly rejected AKEDLY_API_KEY (401: $details). Verify Secrets values, or use the local test code below."
-                        }
-                    }
-                    code.startsWith("AKEDLY_API:") -> {
-                        val details = code.removePrefix("AKEDLY_API:")
-                        if (state.isArabic) "رفض من خدمة Akedly ($details)" else "Akedly error ($details)"
-                    }
-                    code.startsWith("AKEDLY_NON_JSON:") -> {
-                        val status = code.removePrefix("AKEDLY_NON_JSON:")
-                        if (state.isArabic) {
-                            "استجابة غير متوقعة من سيرفر الواتساب (HTTP $status). تأكد من الإنترنت أو جرب الكود التجريبي المحلي."
-                        } else {
-                            "Unexpected response from WhatsApp server (HTTP $status)."
-                        }
-                    }
-                    code.startsWith("AKEDLY_NETWORK:") -> {
-                        val detail = code.removePrefix("AKEDLY_NETWORK:")
-                        if (state.isArabic) {
-                            "تعذر الوصول لسيرفر الواتساب ($detail). تأكد من الإنترنت، أو اضغط على الكود التجريبي المحلي تحت."
-                        } else {
-                            "Cannot reach WhatsApp server ($detail). Check internet or use the local test code below."
-                        }
-                    }
-                    else -> if (state.isArabic) {
-                        "في مشكلة في الاتصال بسيرفر الواتساب ($code). تقدر تستخدم الكود التجريبي المحلي تحت."
-                    } else {
-                        "WhatsApp connection error ($code). You can use the local test code below."
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = msg,
-                        showLocalOtpFallback = canOfferLocalFallback
-                    )
-                }
+        val phone = state.phoneInput.trim()
+        if (phone.isNotEmpty() && !FayoumCatalog.isValidEgyptianPhone(phone)) {
+            _uiState.update {
+                it.copy(
+                    authError = if (state.isArabic)
+                        "رقم الهاتف اختياري؛ إذا أدخلته فاكتب رقمًا مصريًا صحيحًا"
+                    else "Phone is optional; if provided, enter a valid Egyptian number."
+                )
             }
+            return
         }
-    }
-
-    fun requestLocalTestOtp() {
-        val state = _uiState.value
+        if (state.nameInput.trim().isEmpty()) {
+            _uiState.update {
+                it.copy(authError = if (state.isArabic) "اكتب اسمك أولاً" else "Please enter your name.")
+            }
+            return
+        }
         _uiState.update { it.copy(isAuthLoading = true, authError = null) }
         viewModelScope.launch {
-            val result = repository.requestLocalTestOtp(state.phoneInput)
-            result.onSuccess { localCode ->
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        otpPendingPhone = state.phoneInput.trim(),
-                        generatedOtpPreview = localCode,
-                        isLocalTestOtp = true,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
-                        authError = null
-                    )
-                }
-            }.onFailure {
-                val msg = if (state.isArabic) {
-                    "رقم الموبايل مش مظبوط، لازم يبدأ بـ 01 ويكون 11 رقم"
-                } else {
-                    "Invalid phone number. Enter an 11-digit Egyptian number starting with 01."
-                }
-                _uiState.update { it.copy(isAuthLoading = false, authError = msg) }
-            }
-        }
-    }
-
-    fun verifyOtp() {
-        val state = _uiState.value
-        val phone = state.otpPendingPhone ?: return
-        _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-        viewModelScope.launch {
-            val result = repository.verifyOtpAndSaveUserProfile(
+            val result = repository.saveVerifiedUserProfile(
                 userId = currentUserId,
-                phone = phone,
-                code = state.otpCodeInput,
                 name = state.nameInput,
+                phone = phone,
                 role = state.roleInput
             )
-            result.onSuccess { user ->
-                val initialTab = if (user.role == "driver") MainTab.DRIVER else MainTab.RIDER
+            result.onSuccess { profile ->
                 _uiState.update {
                     it.copy(
                         isAuthLoading = false,
-                        activeTab = initialTab,
-                        otpPendingPhone = null,
-                        generatedOtpPreview = null,
-                        isLocalTestOtp = false,
-                        showLocalOtpFallback = false,
-                        otpCodeInput = "",
+                        activeTab = if (profile.role == "driver") MainTab.DRIVER else MainTab.RIDER,
                         authError = null
                     )
                 }
-            }.onFailure { err ->
-                val code = err.message.orEmpty()
-                val msg = when {
-                    code == "OTP_EXPIRED" -> if (state.isArabic) "الكود انتهت صلاحيته أو مش موجود" else "OTP expired or not found"
-                    code == "OTP_MISMATCH" -> if (state.isArabic) "الكود غلط يا بطل، جرب تاني" else "Incorrect OTP code, please try again"
-                    code == "OTP_MAX_ATTEMPTS" -> if (state.isArabic) "تجاوزت عدد المحاولات المسموحة، اطلب كود جديد" else "Too many attempts, request a new OTP"
-                    code == "MISSING_AKEDLY_CONFIG" -> if (state.isArabic) "مفاتيح Akedly مش متضافة في Secrets" else "Akedly keys are missing in Secrets"
-                    code.startsWith("AKEDLY_API:") -> {
-                        val details = code.removePrefix("AKEDLY_API:")
-                        if (state.isArabic) "خطأ من خدمة Akedly ($details)" else "Akedly error ($details)"
-                    }
-                    else -> if (state.isArabic) "مشكلة في التحقق من الكود، جرب تاني" else "Could not verify OTP, please try again"
+            }.onFailure { error ->
+                Log.w(TAG, "Could not save Google profile", error)
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = if (state.isArabic)
+                            "تعذر حفظ الحساب. تحقق من اتصال الإنترنت وحاول مرة أخرى."
+                        else "Could not save your profile. Check your connection and try again."
+                    )
                 }
-                _uiState.update { it.copy(isAuthLoading = false, authError = msg) }
             }
-        }
-    }
-
-    fun cancelOtpStep() {
-        _uiState.update {
-            it.copy(
-                otpPendingPhone = null,
-                generatedOtpPreview = null,
-                isLocalTestOtp = false,
-                showLocalOtpFallback = false,
-                otpCodeInput = "",
-                authError = null
-            )
         }
     }
 
@@ -466,6 +363,30 @@ class FayoumViewModel(
     }
 
     // --- Rider actions ---
+
+    /** Refresh road distance/ETA for the current pickup/destination; fare options stay formula-based. */
+    private fun refreshRouteEstimate() {
+        val from = _uiState.value.pickupPlace
+        val to = _uiState.value.destinationPlace
+        viewModelScope.launch {
+            val estimate = RoutingService.estimate(from, to)
+            _uiState.update { state ->
+                if (state.pickupPlace.lat == from.lat && state.pickupPlace.lng == from.lng &&
+                    state.destinationPlace.lat == to.lat && state.destinationPlace.lng == to.lng
+                ) {
+                    state.copy(
+                        currentQuote = state.currentQuote.copy(
+                            km = estimate.distanceKm,
+                            durationMin = estimate.durationMin,
+                            isRoadRoute = estimate.isRoadRoute
+                        )
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
 
     fun setMapPinMode(mode: MapPinMode) {
         _uiState.update { it.copy(mapPinMode = mode, riderFeedback = null) }
@@ -488,6 +409,7 @@ class FayoumViewModel(
                 )
             }
         }
+        refreshRouteEstimate()
     }
 
     fun setRiderGpsLoading(loading: Boolean) {
@@ -515,6 +437,7 @@ class FayoumViewModel(
                 riderFeedback = msg
             )
         }
+        refreshRouteEstimate()
     }
 
     fun notifyLocationError(isDriver: Boolean, permissionDenied: Boolean) {
@@ -562,6 +485,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun selectDestinationPlace(place: FayoumPlace) {
@@ -572,6 +496,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun swapPlaces() {
@@ -585,6 +510,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun selectVehicle(tier: VehicleTier) {
@@ -813,7 +739,10 @@ class FayoumViewModel(
                 _uiState.update { it.copy(driverFeedback = msg) }
             }.onFailure { err ->
                 val msg = when (err.message) {
-                    "NOT_APPROVED" -> if (state.isArabic) "لازم يتم الموافقة عليك الأول" else "Driver approval required first."
+                    "NOT_APPROVED" -> if (state.isArabic) "لازم يتم الموافقة عليك وتكون أونلاين الأول" else "Driver approval and online status are required."
+                    "LOCATION_STALE" -> if (state.isArabic) "موقعك مش محدث. افتح GPS وانتظر تحديث موقعك." else "Your GPS location is stale. Enable GPS and wait for an update."
+                    "OUT_OF_RANGE" -> if (state.isArabic) "الراكب خارج نطاقك الحالي (6 كم)" else "Pickup is outside your 6 km dispatch radius."
+                    "DRIVER_HAS_ACTIVE_RIDE" -> if (state.isArabic) "عندك رحلة نشطة بالفعل. أنهِها أو ألغها قبل قبول رحلة جديدة." else "You already have an active trip. Complete or cancel it before accepting another."
                     else -> if (state.isArabic) "الرحلة دي اتقبلت خلاص" else "This ride was already accepted."
                 }
                 _uiState.update { it.copy(driverFeedback = msg) }
@@ -833,7 +762,137 @@ class FayoumViewModel(
         viewModelScope.launch { repository.completeRide(rideId) }
     }
 
+    fun submitSupportTicket(currentUser: UserProfileFs, subject: String, message: String) {
+        val state = _uiState.value
+        if (subject.trim().length < 4 || message.trim().length < 10) {
+            _uiState.update {
+                it.copy(
+                    supportFeedback = if (state.isArabic)
+                        "اكتب عنواناً من 4 أحرف على الأقل ورسالة من 10 أحرف"
+                    else "Enter a subject of at least 4 characters and a message of at least 10."
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(isSupportSending = true, supportFeedback = null) }
+        viewModelScope.launch {
+            repository.submitSupportTicket(
+                userId = currentUserId,
+                userName = currentUser.name,
+                userRole = currentUser.role,
+                subject = subject,
+                message = message
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isSupportSending = false,
+                        supportFeedback = if (state.isArabic)
+                            "✓ تم إرسال الشكوى للإدارة"
+                        else "✓ Your message was sent to support."
+                    )
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Support ticket submission failed", error)
+                _uiState.update {
+                    it.copy(
+                        isSupportSending = false,
+                        supportFeedback = if (state.isArabic)
+                            "تعذر إرسال الرسالة. حاول مرة أخرى."
+                        else "Could not send your message. Please try again."
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveSupportTicket(ticketId: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            repository.resolveSupportTicket(ticketId)
+                .onFailure { Log.w(TAG, "Could not resolve support ticket", it) }
+        }
+    }
+
+    fun registerFcmToken(token: String) {
+        viewModelScope.launch { repository.saveFcmToken(token) }
+    }
+
+    fun deleteAccount() {
+        val state = _uiState.value
+        if (state.isDeletingAccount) return
+        _uiState.update { it.copy(isDeletingAccount = true, accountFeedback = null) }
+        viewModelScope.launch {
+            repository.deleteMyAccount()
+                .onSuccess {
+                    // Auth state flow in MainActivity returns to the sign-in screen.
+                    _uiState.update { it.copy(isDeletingAccount = false) }
+                }
+                .onFailure { err ->
+                    val msg = when (err.message) {
+                        "ACTIVE_RIDE" -> if (state.isArabic)
+                            "عندك مشوار شغال أو مستني سواق. ألغه أو أنهِه الأول وبعدين احذف الحساب."
+                        else "You have an active or searching ride. Cancel or finish it before deleting your account."
+                        "REAUTH_REQUIRED" -> if (state.isArabic)
+                            "بياناتك اتحذفت. عشان نكمل حذف حساب تسجيل الدخول، سجّل خروج ودخول تاني وبعدين اختار حذف الحساب."
+                        else "Your data was deleted. To finish deleting the sign-in account, sign out, sign in again, then choose Delete account."
+                        else -> if (state.isArabic)
+                            "تعذر حذف الحساب. تحقق من الاتصال وحاول مرة أخرى."
+                        else "Could not delete your account. Check your connection and try again."
+                    }
+                    _uiState.update { it.copy(isDeletingAccount = false, accountFeedback = msg) }
+                }
+        }
+    }
+
     // --- Admin actions (protected by Firestore rules & role check) ---
+
+    fun uploadDriverDocument(type: String, uri: Uri) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            repository.uploadDriverDocument(type, uri)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(driverFeedback = if (state.isArabic)
+                            "تم رفع المستند، وهو تحت مراجعة الإدارة"
+                        else "Document uploaded and pending admin review.")
+                    }
+                }
+                .onFailure { err ->
+                    Log.w(TAG, "Document upload failed", err)
+                    _uiState.update {
+                        it.copy(driverFeedback = if (state.isArabic)
+                            "تعذر رفع المستند. تأكد إن الصورة واضحة وحجمها أقل من 10 ميجا وحاول تاني."
+                        else "Could not upload the document. Use a clear image under 10 MB and try again.")
+                    }
+                }
+        }
+    }
+
+    fun reviewDriverDocuments(driverId: String, approved: Boolean) {
+        if (!isAdmin) return
+        val isAr = _uiState.value.isArabic
+        viewModelScope.launch {
+            repository.reviewDriverDocuments(driverId, approved)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(adminFeedback = if (isAr)
+                            if (approved) "تم اعتماد مستندات السواق" else "تم رفض مستندات السواق"
+                        else if (approved) "Driver documents approved" else "Driver documents rejected")
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(adminFeedback = if (isAr) "فشلت مراجعة المستندات" else "Document review failed")
+                    }
+                }
+        }
+    }
+
+    fun openDriverDocument(path: String, onUrl: (String?) -> Unit) {
+        viewModelScope.launch {
+            onUrl(repository.driverDocumentDownloadUrl(path).getOrNull())
+        }
+    }
 
     fun setAdminFilter(status: String) {
         _uiState.update { it.copy(adminFilterStatus = status) }
