@@ -33,6 +33,10 @@ class DriverLocationService : Service() {
     }
     private var driverUid: String? = null
     private var locationStarted = false
+    private var lastAcceptedLat: Double? = null
+    private var lastAcceptedLng: Double? = null
+    private var lastAcceptedAtMs: Long = 0L
+    private var rejectedFixStreak = 0
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -40,6 +44,27 @@ class DriverLocationService : Service() {
             val uid = driverUid ?: return
             val lat = location.latitude
             val lng = location.longitude
+
+            // Anti-spoofing heuristics: drop mock/imprecise fixes and
+            // impossible teleports instead of publishing them. Repeated
+            // rejected fixes take the driver offline (stale heartbeat).
+            val prevLat = lastAcceptedLat
+            val prevLng = lastAcceptedLng
+            val plausible = prevLat == null || prevLng == null ||
+                LocationIntegrity.isPlausibleJump(
+                    prevLat, prevLng, lastAcceptedAtMs, lat, lng, location.time
+                )
+            if (!LocationIntegrity.isAcceptableFix(location) || !plausible) {
+                rejectedFixStreak += 1
+                if (rejectedFixStreak >= MAX_REJECTED_FIX_STREAK) {
+                    stopTrackingAndService()
+                }
+                return
+            }
+            rejectedFixStreak = 0
+            lastAcceptedLat = lat
+            lastAcceptedLng = lng
+            lastAcceptedAtMs = location.time
             val inServiceArea = lat in 29.10..29.60 && lng in 30.30..31.10
 
             val update = mutableMapOf<String, Any>(
@@ -179,6 +204,7 @@ class DriverLocationService : Service() {
         private const val NOTIFICATION_ID = 4107
         private const val UPDATE_INTERVAL_MS = 60_000L
         private const val MIN_UPDATE_INTERVAL_MS = 45_000L
+        private const val MAX_REJECTED_FIX_STREAK = 3
         private const val ACTION_START = "com.example.action.START_DRIVER_LOCATION"
         private const val ACTION_STOP = "com.example.action.STOP_DRIVER_LOCATION"
 

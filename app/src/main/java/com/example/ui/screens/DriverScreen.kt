@@ -62,6 +62,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import com.example.data.DriverDocumentsFs
 import com.example.data.DriverProfileFs
 import com.example.data.DriverLocationService
 import com.example.data.FayoumCatalog
@@ -112,6 +114,8 @@ fun DriverScreen(
     supportFeedback: String?,
     isSupportSending: Boolean,
     onSubmitSupportTicket: (String, String) -> Unit,
+    driverDocuments: DriverDocumentsFs? = null,
+    onUploadDocument: (String, Uri) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -911,6 +915,14 @@ fun DriverScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                DriverDocumentsCard(
+                    isArabic = state.isArabic,
+                    documents = driverDocuments,
+                    onUploadDocument = onUploadDocument
+                )
             }
 
             item {

@@ -73,6 +73,7 @@ import com.example.ui.screens.DriverScreen
 import com.example.ui.screens.GoogleSignInScreen
 import com.example.ui.screens.RiderScreen
 import com.example.ui.screens.GoogleProfileSetupScreen
+import com.example.ui.screens.DeleteAccountButton
 import com.example.ui.stringsFor
 import com.example.ui.theme.FayoumRideTheme
 import com.google.firebase.Firebase
@@ -80,6 +81,16 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import com.google.firebase.messaging.FirebaseMessaging
+import androidx.compose.runtime.LaunchedEffect
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
+import android.os.Build
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -87,12 +98,38 @@ import kotlinx.coroutines.flow.callbackFlow
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installAppCheck()
         enableEdgeToEdge()
         setContent {
             FayoumRideTheme {
                 AppNavigation()
             }
         }
+    }
+}
+
+/**
+ * App Check: Play Integrity in release, debug provider in debug builds
+ * (loaded reflectively so the debug artifact is not needed in release).
+ * Enforcement is a Firebase Console switch: do NOT enforce until Play
+ * Integrity is registered and debug tokens are allow-listed, otherwise
+ * legitimate builds are locked out. Crashlytics initializes itself via
+ * its library provider once google-services.json is present.
+ */
+private fun installAppCheck() {
+    try {
+        val factory = if (BuildConfig.DEBUG) {
+            val debugFactoryClass = Class.forName(
+                "com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory"
+            )
+            val instance = debugFactoryClass.getMethod("getInstance").invoke(null)
+            instance as com.google.firebase.appcheck.AppCheckProviderFactory
+        } else {
+            PlayIntegrityAppCheckProviderFactory.getInstance()
+        }
+        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(factory)
+    } catch (_: Exception) {
+        // Placeholder CI config has no App Check registration; never crash on it.
     }
 }
 
@@ -171,6 +208,24 @@ private fun AuthenticatedFayoumApp(
         }
     )
 
+    // Register this device for ride push notifications (functions/ sender).
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(firebaseUser.uid) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        scope.launch {
+            try {
+                val token = FirebaseMessaging.getInstance().token.await()
+                viewModel.registerFcmToken(token)
+            } catch (_: Exception) {
+                // No Play services / placeholder config: push stays off, app works.
+            }
+        }
+    }
+
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val userState by viewModel.observedUserState.collectAsStateWithLifecycle()
     val driverProfile by viewModel.currentDriverProfile.collectAsStateWithLifecycle()
@@ -181,6 +236,7 @@ private fun AuthenticatedFayoumApp(
     val allDrivers by viewModel.combinedAdminDrivers.collectAsStateWithLifecycle()
     val adminStats by viewModel.adminStats.collectAsStateWithLifecycle()
     val supportTickets by viewModel.supportTickets.collectAsStateWithLifecycle()
+    val driverDocuments by viewModel.currentDriverDocuments.collectAsStateWithLifecycle()
 
     val effectiveArabic = state.isArabic
     val strings = stringsFor(effectiveArabic)
@@ -261,6 +317,10 @@ private fun AuthenticatedFayoumApp(
                             onNameChange = viewModel::updateNameInput,
                             onRoleChange = viewModel::updateRoleInput,
                             onSaveProfile = viewModel::saveGoogleProfile,
+                            onDeleteAccount = {
+                                DriverLocationService.stop(context)
+                                viewModel.deleteAccount()
+                            },
                             modifier = Modifier.padding(innerPadding)
                         )
                     }
@@ -528,7 +588,9 @@ private fun AuthenticatedFayoumApp(
                                             isSupportSending = state.isSupportSending,
                                             onSubmitSupportTicket = { subject, message ->
                                                 viewModel.submitSupportTicket(activeUser, subject, message)
-                                            }
+                                            },
+                                            driverDocuments = driverDocuments,
+                                            onUploadDocument = viewModel::uploadDriverDocument
                                         )
 
                                         MainTab.ADMIN -> if (isAdminUser) {
@@ -541,11 +603,33 @@ private fun AuthenticatedFayoumApp(
                                                 onApproveDriver = viewModel::approveDriver,
                                                 onSuspendDriver = viewModel::suspendDriver,
                                                 supportTickets = supportTickets,
-                                                onResolveSupportTicket = viewModel::resolveSupportTicket
+                                                onResolveSupportTicket = viewModel::resolveSupportTicket,
+                                                onReviewDocuments = viewModel::reviewDriverDocuments,
+                                                onOpenDocument = { path ->
+                                                    viewModel.openDriverDocument(path) { url ->
+                                                        if (url != null) {
+                                                            val intent = android.content.Intent(
+                                                                android.content.Intent.ACTION_VIEW,
+                                                                android.net.Uri.parse(url)
+                                                            )
+                                                            context.startActivity(intent)
+                                                        }
+                                                    }
+                                                }
                                             )
                                         }
                                     }
                                 }
+                                DeleteAccountButton(
+                                    isArabic = state.isArabic,
+                                    isDeleting = state.isDeletingAccount,
+                                    feedback = state.accountFeedback,
+                                    onDeleteAccount = {
+                                        DriverLocationService.stop(context)
+                                        viewModel.deleteAccount()
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                                )
                             }
                         }
                     }

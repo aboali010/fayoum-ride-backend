@@ -61,6 +61,8 @@ fun AdminScreen(
     onSuspendDriver: (String) -> Unit,
     supportTickets: List<SupportTicketFs>,
     onResolveSupportTicket: (String) -> Unit,
+    onReviewDocuments: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenDocument: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val filteredDrivers = when (state.adminFilterStatus) {
@@ -180,7 +182,9 @@ fun AdminScreen(
                         isArabic = state.isArabic,
                         strings = strings,
                         onApprove = { onApproveDriver(driverId) },
-                        onSuspend = { onSuspendDriver(driverId) }
+                        onSuspend = { onSuspendDriver(driverId) },
+                        onReviewDocuments = { approved -> onReviewDocuments(driverId, approved) },
+                        onOpenDocument = onOpenDocument
                     )
                 }
             }
@@ -271,7 +275,9 @@ private fun AdminDriverCard(
     isArabic: Boolean,
     strings: UiStrings,
     onApprove: () -> Unit,
-    onSuspend: () -> Unit
+    onSuspend: () -> Unit,
+    onReviewDocuments: (Boolean) -> Unit = {},
+    onOpenDocument: (String) -> Unit = {}
 ) {
     val driver = row.driver
     val license = row.license
@@ -389,6 +395,68 @@ private fun AdminDriverCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            val documents = row.documents
+            Text(
+                text = if (isArabic) {
+                    "المستندات: " + when (documents?.status) {
+                        "approved" -> "معتمدة ✓"
+                        "rejected" -> "مرفوضة"
+                        "pending" -> "تحت المراجعة"
+                        else -> "لم تُرفع بعد"
+                    }
+                } else {
+                    "Documents: " + when (documents?.status) {
+                        "approved" -> "approved ✓"
+                        "rejected" -> "rejected"
+                        "pending" -> "pending review"
+                        else -> "not uploaded"
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (documents != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (documents.driverLicensePath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.driverLicensePath) },
+                            modifier = Modifier.weight(1f).testTag("view_driver_license_$driverId")
+                        ) { Text(if (isArabic) "رخصة القيادة" else "Licence", maxLines = 1) }
+                    }
+                    if (documents.vehicleLicensePath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.vehicleLicensePath) },
+                            modifier = Modifier.weight(1f).testTag("view_vehicle_license_$driverId")
+                        ) { Text(if (isArabic) "رخصة العربية" else "Vehicle", maxLines = 1) }
+                    }
+                    if (documents.nationalIdPath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenDocument(documents.nationalIdPath) },
+                            modifier = Modifier.weight(1f).testTag("view_national_id_$driverId")
+                        ) { Text(if (isArabic) "البطاقة" else "ID", maxLines = 1) }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onReviewDocuments(true) },
+                        enabled = documents.status != "approved",
+                        modifier = Modifier.weight(1f).testTag("approve_documents_$driverId")
+                    ) { Text(if (isArabic) "اعتماد المستندات" else "Approve docs", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { onReviewDocuments(false) },
+                        enabled = documents.status != "rejected",
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RejectRed),
+                        modifier = Modifier.weight(1f).testTag("reject_documents_$driverId")
+                    ) { Text(if (isArabic) "رفض المستندات" else "Reject docs", maxLines = 1) }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

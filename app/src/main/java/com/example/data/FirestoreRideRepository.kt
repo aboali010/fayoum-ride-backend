@@ -1,10 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -18,6 +20,10 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
+import com.google.firebase.storage.FirebaseStorage
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 class FirestoreRideRepository(
@@ -528,6 +534,37 @@ class FirestoreRideRepository(
         return try {
             val uid = requireUserId()
             check(uid == riderId) { "Signed-in user mismatch" }
+            // Preferred path: Cloud Function computes price/commission on the
+            // server and creates the ride, so a tampered client cannot
+            // undercharge. Direct Firestore creation below is only a fallback
+            // while functions/ is not deployed yet (NOT_FOUND); once deployed,
+            // any other function error fails the request instead of silently
+            // trusting a client-calculated fare.
+            try {
+                val callable = FirebaseFunctions.getInstance("europe-west1")
+                    .getHttpsCallable("requestRide")
+                    .withTimeout(15, TimeUnit.SECONDS)
+                val result = callable.call(
+                    mapOf(
+                        "riderName" to riderName.trim().ifEmpty { "راكب الفيوم" }.take(80),
+                        "fromName" to from.nameAr.trim().ifEmpty { "نقطة انطلاق" }.take(120),
+                        "toName" to to.nameAr.trim().ifEmpty { "وجهة" }.take(120),
+                        "fromLat" to from.lat,
+                        "fromLng" to from.lng,
+                        "toLat" to to.lat,
+                        "toLng" to to.lng,
+                        "vehicle" to tier.key
+                    )
+                ).await()
+                @Suppress("UNCHECKED_CAST")
+                val data = result.data as? Map<String, Any?>
+                val rideId = data?.get("rideId") as? String
+                if (!rideId.isNullOrBlank()) return Result.success(rideId)
+                throw IllegalStateException("SERVER_FARE_NO_RIDE_ID")
+            } catch (e: FirebaseFunctionsException) {
+                if (e.code != FirebaseFunctionsException.Code.NOT_FOUND) throw e
+                // Function not deployed yet: fall through to direct creation.
+            }
             val price = FayoumCatalog.calculateRequestFare(from, to, tier).toDouble().coerceIn(1.0, 10000.0)
             val commission = (((price * FayoumCatalog.COMMISSION_RATE) * 100.0).roundToInt() / 100.0).coerceIn(0.0, 1000.0)
             val rideRef = db.collection("rides").document()
@@ -775,6 +812,117 @@ class FirestoreRideRepository(
         }
     }
 
+    // --- Driver documents (Cloud Storage files + Firestore metadata) ---
+
+    fun observeDriverDocuments(driverId: String): Flow<DriverDocumentsFs?> = flow {
+        val uid = requireUserId()
+        check(uid == driverId) { "Signed-in user mismatch" }
+        emitAll(
+            db.collection("driver_documents").document(driverId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(DriverDocumentsFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.GET, "driver_documents/$driverId", uid)
+        )
+    }
+
+    fun observeAllDriverDocuments(): Flow<List<DriverDocumentsFs>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("driver_documents")
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(DriverDocumentsFs::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .wrapFirestoreErrors(OperationType.LIST, "driver_documents", uid)
+        )
+    }
+
+    /**
+     * Uploads one document image/PDF to driver_documents/{uid}/{type} in
+     * Cloud Storage and records the path in Firestore metadata, resetting
+     * the review status to pending. Requires Storage enabled in the Firebase
+     * console and storage.rules deployed.
+     */
+    suspend fun uploadDriverDocument(type: String, uri: Uri): Result<Unit> {
+        val field = when (type) {
+            "driver_license" -> "driverLicensePath"
+            "vehicle_license" -> "vehicleLicensePath"
+            "national_id" -> "nationalIdPath"
+            else -> return Result.failure(IllegalArgumentException("INVALID_DOCUMENT_TYPE"))
+        }
+        return try {
+            val uid = requireUserId()
+            val path = "driver_documents/$uid/$type"
+            FirebaseStorage.getInstance().reference.child(path).putFile(uri).await()
+            val ref = db.collection("driver_documents").document(uid)
+            val existing = ref.get().await()
+            if (existing.exists()) {
+                ref.update(
+                    mapOf(
+                        field to path,
+                        "status" to "pending",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "driverId" to uid,
+                        "driverLicensePath" to if (field == "driverLicensePath") path else "",
+                        "vehicleLicensePath" to if (field == "vehicleLicensePath") path else "",
+                        "nationalIdPath" to if (field == "nationalIdPath") path else "",
+                        "status" to "pending",
+                        "reviewNote" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "driver_documents")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewDriverDocuments(driverId: String, approved: Boolean, note: String = ""): Result<Unit> {
+        return try {
+            requireUserId()
+            require(driverId.isNotBlank())
+            db.collection("driver_documents").document(driverId).update(
+                mapOf(
+                    "status" to if (approved) "approved" else "rejected",
+                    "reviewNote" to note.trim().take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "driver_documents/$driverId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun driverDocumentDownloadUrl(path: String): Result<String> {
+        return try {
+            requireUserId()
+            require(path.startsWith("driver_documents/")) { "INVALID_PATH" }
+            val url = FirebaseStorage.getInstance().reference.child(path).downloadUrl.await()
+            Result.success(url.toString())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     // --- Admin Actions ---
 
     suspend fun approveDriver(driverId: String): Result<Unit> = setDriverStatus(driverId, "approved")
@@ -799,6 +947,109 @@ class FirestoreRideRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveFcmToken(token: String) {
+        try {
+            val uid = requireUserId()
+            if (token.isBlank()) return
+            db.collection("fcm_tokens").document(uid).set(
+                mapOf(
+                    "token" to token,
+                    "platform" to "android",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Push registration must never break the app; token refresh retries later.
+        }
+    }
+
+    // --- Account deletion (Google Play requirement) ---
+
+    /**
+     * Deletes the signed-in user's personal data and Firebase Auth account.
+     * Finished rides are anonymized (display names erased) rather than deleted
+     * so the counterparty keeps their trip/earnings record; this retention is
+     * disclosed in the deletion dialog. Fails with ACTIVE_RIDE if a trip is
+     * still searching/accepted/arrived/started, and with REAUTH_REQUIRED if
+     * Firebase demands a recent sign-in before deleting the Auth account
+     * (personal documents are already removed in that case; signing in again
+     * and repeating deletion finishes the job).
+     */
+    suspend fun deleteMyAccount(): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val user = auth.currentUser ?: throw IllegalStateException("NOT_SIGNED_IN")
+
+            val riderRides = db.collection("rides").whereEqualTo("riderId", uid).get().await()
+            val driverRides = db.collection("rides").whereEqualTo("driverId", uid).get().await()
+            val activeStatuses = setOf("searching", "accepted", "arrived", "started")
+            val hasActive = (riderRides.documents + driverRides.documents)
+                .any { it.getString("status") in activeStatuses }
+            if (hasActive) return Result.failure(IllegalStateException("ACTIVE_RIDE"))
+
+            val tickets = db.collection("support_tickets").whereEqualTo("userId", uid).get().await()
+
+            // Chunked batches (Firestore limit: 500 writes per batch).
+            val operations = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            riderRides.documents
+                .filter { it.getString("status") in setOf("completed", "cancelled") }
+                .forEach { doc ->
+                    operations += { batch ->
+                        batch.update(doc.reference, mapOf(
+                            "riderName" to "Deleted user",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ))
+                    }
+                }
+            driverRides.documents
+                .filter { it.getString("status") in setOf("completed", "cancelled") }
+                .forEach { doc ->
+                    operations += { batch ->
+                        batch.update(doc.reference, mapOf(
+                            "driverName" to "Deleted driver",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ))
+                    }
+                }
+            tickets.documents.forEach { doc ->
+                operations += { batch -> batch.delete(doc.reference) }
+            }
+            listOf("users", "drivers", "driver_licenses", "fcm_tokens", "driver_documents")
+                .forEach { collection ->
+                    operations += { batch -> batch.delete(db.collection(collection).document(uid)) }
+                }
+            operations.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { op -> op(batch) }
+                batch.commit().await()
+            }
+
+            // Best-effort removal of uploaded document files.
+            listOf("driver_license", "vehicle_license", "national_id").forEach { type ->
+                try {
+                    FirebaseStorage.getInstance().reference
+                        .child("driver_documents/$uid/$type").delete().await()
+                } catch (_: Exception) {
+                    // File may not exist or Storage may be disabled; metadata is gone.
+                }
+            }
+
+            try {
+                user.delete().await()
+            } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                return Result.failure(IllegalStateException("REAUTH_REQUIRED"))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "account")
             Result.failure(e)
         }
     }

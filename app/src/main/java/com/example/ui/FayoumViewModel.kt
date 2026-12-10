@@ -1,10 +1,12 @@
 package com.example.ui
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminStats
 import com.example.data.CombinedDriverAdminRow
+import com.example.data.DriverDocumentsFs
 import com.example.data.DriverLicenseFs
 import com.example.data.DriverProfileFs
 import com.example.data.FayoumCatalog
@@ -12,6 +14,7 @@ import com.example.data.FayoumPlace
 import com.example.data.FirestoreRideRepository
 import com.example.data.RideFs
 import com.example.data.RideQuote
+import com.example.data.RoutingService
 import com.example.data.SupportTicketFs
 import com.example.data.UserProfileFs
 import com.example.data.VehicleTier
@@ -87,7 +90,10 @@ data class FayoumUiState(
     // Stream error banner
     val streamError: String? = null,
     val supportFeedback: String? = null,
-    val isSupportSending: Boolean = false
+    val isSupportSending: Boolean = false,
+    // Account deletion
+    val isDeletingAccount: Boolean = false,
+    val accountFeedback: String? = null
 )
 
 class FayoumViewModel(
@@ -131,6 +137,10 @@ class FayoumViewModel(
         repository.observeDriverLicense(currentUserId)
             .resilientState(null, "Error observing driver license")
 
+    val currentDriverDocuments: StateFlow<DriverDocumentsFs?> =
+        repository.observeDriverDocuments(currentUserId)
+            .resilientState(null, "Error observing driver documents")
+
     val riderRides: StateFlow<List<RideFs>> =
         repository.observeRiderRides(currentUserId)
             .resilientState(emptyList(), "Error observing rider rides")
@@ -159,6 +169,9 @@ class FayoumViewModel(
     private val adminRides: Flow<List<RideFs>> =
         if (isAdmin) repository.observeAllRides() else flowOf(emptyList())
 
+    private val adminDocuments: Flow<List<DriverDocumentsFs>> =
+        if (isAdmin) repository.observeAllDriverDocuments() else flowOf(emptyList())
+
     val supportTickets: StateFlow<List<SupportTicketFs>> =
         if (isAdmin) {
             repository.observeSupportTickets()
@@ -174,9 +187,11 @@ class FayoumViewModel(
     val combinedAdminDrivers: StateFlow<List<CombinedDriverAdminRow>> = combine(
         adminDrivers,
         adminLicenses,
-        adminRides
-    ) { drivers, licenses, rides ->
+        adminRides,
+        adminDocuments
+    ) { drivers, licenses, rides, documents ->
         val licenseByDriverId = licenses.associateBy { it.driverId.ifEmpty { it.id } }
+        val documentsByDriverId = documents.associateBy { it.driverId.ifEmpty { it.id } }
         val ridesByDriverId = rides.filter { !it.driverId.isNullOrBlank() }.groupBy { it.driverId!! }
         drivers.map { driver ->
             val key = driver.driverId.ifEmpty { driver.id }
@@ -187,6 +202,7 @@ class FayoumViewModel(
             CombinedDriverAdminRow(
                 driver = driver,
                 license = licenseByDriverId[key],
+                documents = documentsByDriverId[key],
                 avgRating = avg,
                 ratedCount = ratedTrips.size,
                 completedCount = completedTrips.size
@@ -214,6 +230,7 @@ class FayoumViewModel(
     }.resilientState(AdminStats(), "Error observing admin stats")
 
     init {
+        refreshRouteEstimate()
         viewModelScope.launch {
             currentDriverLicense.collect { lic ->
                 if (lic != null && !didPrefillDriverForm) {
@@ -347,6 +364,30 @@ class FayoumViewModel(
 
     // --- Rider actions ---
 
+    /** Refresh road distance/ETA for the current pickup/destination; fare options stay formula-based. */
+    private fun refreshRouteEstimate() {
+        val from = _uiState.value.pickupPlace
+        val to = _uiState.value.destinationPlace
+        viewModelScope.launch {
+            val estimate = RoutingService.estimate(from, to)
+            _uiState.update { state ->
+                if (state.pickupPlace.lat == from.lat && state.pickupPlace.lng == from.lng &&
+                    state.destinationPlace.lat == to.lat && state.destinationPlace.lng == to.lng
+                ) {
+                    state.copy(
+                        currentQuote = state.currentQuote.copy(
+                            km = estimate.distanceKm,
+                            durationMin = estimate.durationMin,
+                            isRoadRoute = estimate.isRoadRoute
+                        )
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     fun setMapPinMode(mode: MapPinMode) {
         _uiState.update { it.copy(mapPinMode = mode, riderFeedback = null) }
     }
@@ -368,6 +409,7 @@ class FayoumViewModel(
                 )
             }
         }
+        refreshRouteEstimate()
     }
 
     fun setRiderGpsLoading(loading: Boolean) {
@@ -395,6 +437,7 @@ class FayoumViewModel(
                 riderFeedback = msg
             )
         }
+        refreshRouteEstimate()
     }
 
     fun notifyLocationError(isDriver: Boolean, permissionDenied: Boolean) {
@@ -442,6 +485,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun selectDestinationPlace(place: FayoumPlace) {
@@ -452,6 +496,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun swapPlaces() {
@@ -465,6 +510,7 @@ class FayoumViewModel(
                 riderFeedback = null
             )
         }
+        refreshRouteEstimate()
     }
 
     fun selectVehicle(tier: VehicleTier) {
@@ -767,7 +813,86 @@ class FayoumViewModel(
         }
     }
 
+    fun registerFcmToken(token: String) {
+        viewModelScope.launch { repository.saveFcmToken(token) }
+    }
+
+    fun deleteAccount() {
+        val state = _uiState.value
+        if (state.isDeletingAccount) return
+        _uiState.update { it.copy(isDeletingAccount = true, accountFeedback = null) }
+        viewModelScope.launch {
+            repository.deleteMyAccount()
+                .onSuccess {
+                    // Auth state flow in MainActivity returns to the sign-in screen.
+                    _uiState.update { it.copy(isDeletingAccount = false) }
+                }
+                .onFailure { err ->
+                    val msg = when (err.message) {
+                        "ACTIVE_RIDE" -> if (state.isArabic)
+                            "عندك مشوار شغال أو مستني سواق. ألغه أو أنهِه الأول وبعدين احذف الحساب."
+                        else "You have an active or searching ride. Cancel or finish it before deleting your account."
+                        "REAUTH_REQUIRED" -> if (state.isArabic)
+                            "بياناتك اتحذفت. عشان نكمل حذف حساب تسجيل الدخول، سجّل خروج ودخول تاني وبعدين اختار حذف الحساب."
+                        else "Your data was deleted. To finish deleting the sign-in account, sign out, sign in again, then choose Delete account."
+                        else -> if (state.isArabic)
+                            "تعذر حذف الحساب. تحقق من الاتصال وحاول مرة أخرى."
+                        else "Could not delete your account. Check your connection and try again."
+                    }
+                    _uiState.update { it.copy(isDeletingAccount = false, accountFeedback = msg) }
+                }
+        }
+    }
+
     // --- Admin actions (protected by Firestore rules & role check) ---
+
+    fun uploadDriverDocument(type: String, uri: Uri) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            repository.uploadDriverDocument(type, uri)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(driverFeedback = if (state.isArabic)
+                            "تم رفع المستند، وهو تحت مراجعة الإدارة"
+                        else "Document uploaded and pending admin review.")
+                    }
+                }
+                .onFailure { err ->
+                    Log.w(TAG, "Document upload failed", err)
+                    _uiState.update {
+                        it.copy(driverFeedback = if (state.isArabic)
+                            "تعذر رفع المستند. تأكد إن الصورة واضحة وحجمها أقل من 10 ميجا وحاول تاني."
+                        else "Could not upload the document. Use a clear image under 10 MB and try again.")
+                    }
+                }
+        }
+    }
+
+    fun reviewDriverDocuments(driverId: String, approved: Boolean) {
+        if (!isAdmin) return
+        val isAr = _uiState.value.isArabic
+        viewModelScope.launch {
+            repository.reviewDriverDocuments(driverId, approved)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(adminFeedback = if (isAr)
+                            if (approved) "تم اعتماد مستندات السواق" else "تم رفض مستندات السواق"
+                        else if (approved) "Driver documents approved" else "Driver documents rejected")
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(adminFeedback = if (isAr) "فشلت مراجعة المستندات" else "Document review failed")
+                    }
+                }
+        }
+    }
+
+    fun openDriverDocument(path: String, onUrl: (String?) -> Unit) {
+        viewModelScope.launch {
+            onUrl(repository.driverDocumentDownloadUrl(path).getOrNull())
+        }
+    }
 
     fun setAdminFilter(status: String) {
         _uiState.update { it.copy(adminFilterStatus = status) }

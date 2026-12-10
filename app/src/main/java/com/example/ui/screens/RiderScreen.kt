@@ -190,7 +190,12 @@ fun RiderScreen(
                                 tint = OasisTeal
                             )
                             Text(
-                                text = "${state.currentQuote.km} ${strings.km} • ~${state.currentQuote.durationMin} ${strings.min}",
+                                text = "${state.currentQuote.km} ${strings.km} • ~${state.currentQuote.durationMin} ${strings.min}" +
+                                if (state.currentQuote.isRoadRoute) {
+                                    if (state.isArabic) " • مسار طريق" else " • road route"
+                                } else {
+                                    if (state.isArabic) " • تقدير تقريبي" else " • approx."
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = OasisTeal
                             )

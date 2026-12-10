@@ -220,6 +220,7 @@ fun GoogleProfileSetupScreen(
     onNameChange: (String) -> Unit,
     onRoleChange: (String) -> Unit,
     onSaveProfile: () -> Unit,
+    onDeleteAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -344,6 +345,12 @@ fun GoogleProfileSetupScreen(
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
+                    DeleteAccountButton(
+                        isArabic = state.isArabic,
+                        isDeleting = state.isDeletingAccount,
+                        feedback = state.accountFeedback,
+                        onDeleteAccount = onDeleteAccount
+                    )
                     Button(
                         onClick = onSaveProfile,
                         enabled = !state.isAuthLoading,

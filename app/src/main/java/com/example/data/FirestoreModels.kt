@@ -104,9 +104,24 @@ data class SupportTicketFs(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class DriverDocumentsFs(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val driverLicensePath: String = "",
+    val vehicleLicensePath: String = "",
+    val nationalIdPath: String = "",
+    val status: String = "pending",
+    val reviewNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class CombinedDriverAdminRow(
     val driver: DriverProfileFs,
     val license: DriverLicenseFs?,
+    val documents: DriverDocumentsFs? = null,
     val avgRating: Double? = null,
     val ratedCount: Int = 0,
     val completedCount: Int = 0

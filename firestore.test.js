@@ -564,3 +564,129 @@ test("Vehicle types allow motorcycle and taxi while rejecting deprecated tuktuk"
     })
   );
 });
+
+test("Account deletion: owner deletes profile/docs, anonymizes finished rides, others cannot", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(RIDER_UID).set({
+      userId: RIDER_UID, name: "أحمد راكب", phone: "01012345678",
+      role: "rider", phoneVerified: false, createdAt: now, updatedAt: now,
+    });
+    await db.collection("support_tickets").doc("ticket_del_1").set({
+      userId: RIDER_UID, userName: "أحمد راكب", userRole: "rider",
+      subject: "مشكلة", message: "رسالة دعم طويلة بما يكفي",
+      status: "open", createdAt: now, updatedAt: now,
+    });
+    await db.collection("rides").doc("ride_done_1").set({
+      riderId: RIDER_UID, riderName: "أحمد راكب",
+      driverId: DRIVER_UID, driverName: "كابتن علي",
+      fromName: "محطة قطار الفيوم", toName: "جامعة الفيوم",
+      fromLat: 29.3084, fromLng: 30.8418, toLat: 29.319, toLng: 30.87,
+      vehicle: "economy", price: 20, commission: 1,
+      status: "completed", createdAt: now, updatedAt: now,
+      acceptedAt: now, finishedAt: now,
+    });
+    await db.collection("rides").doc("ride_search_1").set({
+      riderId: RIDER_UID, riderName: "أحمد راكب",
+      fromName: "محطة قطار الفيوم", toName: "جامعة الفيوم",
+      fromLat: 29.3084, fromLng: 30.8418, toLat: 29.319, toLng: 30.87,
+      vehicle: "economy", price: 20, commission: 1,
+      status: "searching", createdAt: now, updatedAt: now,
+    });
+  });
+
+  // Another user cannot delete or anonymize someone else's data.
+  await assertFails(otherDb.collection("users").doc(RIDER_UID).delete());
+  await assertFails(otherDb.collection("support_tickets").doc("ticket_del_1").delete());
+  await assertFails(
+    otherDb.collection("rides").doc("ride_done_1").update({
+      riderName: "Deleted user", updatedAt: new Date(),
+    })
+  );
+  // Owner cannot delete a finished ride outright, nor rename to arbitrary text.
+  await assertFails(riderDb.collection("rides").doc("ride_done_1").delete());
+  await assertFails(
+    riderDb.collection("rides").doc("ride_done_1").update({
+      riderName: "Someone Else", updatedAt: new Date(),
+    })
+  );
+
+  // Owner anonymizes the finished ride and deletes own searching ride,
+  // support ticket and profile.
+  await assertSucceeds(
+    riderDb.collection("rides").doc("ride_done_1").update({
+      riderName: "Deleted user", updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(riderDb.collection("rides").doc("ride_search_1").delete());
+  await assertSucceeds(riderDb.collection("support_tickets").doc("ticket_del_1").delete());
+  await assertSucceeds(riderDb.collection("users").doc(RIDER_UID).delete());
+});
+
+test("FCM tokens are owner-only", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  await assertSucceeds(
+    riderDb.collection("fcm_tokens").doc(RIDER_UID).set({
+      token: "fake-token-1234567890", platform: "android", updatedAt: now,
+    })
+  );
+  await assertFails(otherDb.collection("fcm_tokens").doc(RIDER_UID).get());
+  await assertFails(
+    otherDb.collection("fcm_tokens").doc(RIDER_UID).set({
+      token: "attacker-token-123456", platform: "android", updatedAt: now,
+    })
+  );
+  await assertFails(riderDb.collection("fcm_tokens").get());
+  await assertSucceeds(riderDb.collection("fcm_tokens").doc(RIDER_UID).delete());
+});
+
+test("Driver document metadata is private; driver uploads, admin reviews", async () => {
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    driverDb.collection("driver_documents").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      driverLicensePath: `driver_documents/${DRIVER_UID}/driver_license`,
+      vehicleLicensePath: "",
+      nationalIdPath: "",
+      status: "pending",
+      reviewNote: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Driver cannot self-approve documents.
+  await assertFails(
+    driverDb.collection("driver_documents").doc(DRIVER_UID).update({
+      status: "approved", updatedAt: new Date(),
+    })
+  );
+  // Rider cannot read another driver's document metadata.
+  await assertFails(riderDb.collection("driver_documents").doc(DRIVER_UID).get());
+  // Admin reviews.
+  await assertSucceeds(
+    adminDb.collection("driver_documents").doc(DRIVER_UID).update({
+      status: "approved", reviewNote: "", updatedAt: new Date(),
+    })
+  );
+  // Re-upload resets to pending.
+  await assertSucceeds(
+    driverDb.collection("driver_documents").doc(DRIVER_UID).update({
+      nationalIdPath: `driver_documents/${DRIVER_UID}/national_id`,
+      status: "pending",
+      updatedAt: new Date(),
+    })
+  );
+});
