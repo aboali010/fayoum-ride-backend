@@ -1,5 +1,11 @@
 <resources>
     <string name="app_name">Fayoum Ride</string>
+    <!-- Web OAuth client (client_type 3) for Firebase project fayoum-ride.
+         Public identifier, not a secret. Pinned here because the CI
+         GOOGLE_SERVICES_JSON secret predates Google Sign-In enablement and
+         lacks the web client, so the google-services plugin does not
+         generate default_web_client_id in CI builds. -->
+    <string name="google_web_client_id" translatable="false">641259270515-eab0mup9880j8101ud9t5s13nev985ga.apps.googleusercontent.com</string>
     <string name="app_name_ar">مشوار الفيوم</string>
     <string name="nav_rider">Rider</string>
     <string name="nav_driver">Driver</string>

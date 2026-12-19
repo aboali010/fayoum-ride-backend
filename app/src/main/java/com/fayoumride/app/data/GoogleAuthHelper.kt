@@ -34,13 +34,20 @@ object GoogleAuthHelper {
      * configuration error at runtime instead.
      */
     private fun webClientId(context: Context): String? {
-        val resourceId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (resourceId == 0) return null
-        return context.getString(resourceId).takeIf { it.isNotBlank() }
+        // Prefer the plugin-generated default_web_client_id; fall back to the
+        // pinned google_web_client_id string (see strings.xml) when the
+        // google-services.json used for the build has no web OAuth client.
+        for (name in listOf("default_web_client_id", "google_web_client_id")) {
+            val resourceId = context.resources.getIdentifier(
+                name,
+                "string",
+                context.packageName
+            )
+            if (resourceId != 0) {
+                context.getString(resourceId).takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return null
     }
 
     fun attemptAutoSignIn(
