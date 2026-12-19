@@ -21,6 +21,19 @@ val hasReleaseSigning = listOf(
     releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
 ).all { it != null } && rootProject.file(releaseStoreFile!!).exists()
 
+// Stable DEBUG-only signing so Google Sign-In's registered SHA-1 keeps
+// matching CI builds (a fresh runner otherwise generates a new debug
+// keystore every run). Stored base64 in debug.keystore.b64; throwaway
+// debug key (password "android"), never used for release/Play.
+val debugKeystoreB64 = file("debug.keystore.b64")
+val debugKeystore = file("debug.p12")
+if (!debugKeystore.exists() && debugKeystoreB64.exists()) {
+    debugKeystore.writeBytes(
+        java.util.Base64.getMimeDecoder().decode(debugKeystoreB64.readText())
+    )
+}
+val hasStableDebugSigning = debugKeystore.exists()
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -43,20 +56,7 @@ android {
     }
 
     signingConfigs {
-        // Stable DEBUG-only signing so Google Sign-In's registered SHA-1
-        // keeps matching CI builds (a fresh runner otherwise generates a
-        // new debug keystore every run). The keystore is stored base64 in
-        // debug.keystore.b64 and materialized here; it is a throwaway
-        // debug key (password "android"), never used for release/Play.
-        val debugKeystoreB64 = file("debug.keystore.b64")
-        val debugKeystore = file("debug.p12")
-        if (!debugKeystore.exists() && debugKeystoreB64.exists()) {
-            debugKeystore.writeBytes(
-                java.util.Base64.getMimeDecoder()
-                    .decode(debugKeystoreB64.readText())
-            )
-        }
-        if (debugKeystore.exists()) {
+        if (hasStableDebugSigning) {
             create("stableDebug") {
                 storeFile = debugKeystore
                 storePassword = "android"
@@ -76,7 +76,7 @@ android {
 
     buildTypes {
         debug {
-            if (file("debug.p12").exists()) {
+            if (hasStableDebugSigning) {
                 signingConfig = signingConfigs.getByName("stableDebug")
             }
         }
