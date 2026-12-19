@@ -43,6 +43,28 @@ android {
     }
 
     signingConfigs {
+        // Stable DEBUG-only signing so Google Sign-In's registered SHA-1
+        // keeps matching CI builds (a fresh runner otherwise generates a
+        // new debug keystore every run). The keystore is stored base64 in
+        // debug.keystore.b64 and materialized here; it is a throwaway
+        // debug key (password "android"), never used for release/Play.
+        val debugKeystoreB64 = file("debug.keystore.b64")
+        val debugKeystore = file("debug.keystore")
+        if (!debugKeystore.exists() && debugKeystoreB64.exists()) {
+            debugKeystore.writeBytes(
+                java.util.Base64.getMimeDecoder()
+                    .decode(debugKeystoreB64.readText())
+            )
+        }
+        if (debugKeystore.exists()) {
+            getByName("debug") {
+                storeFile = debugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+                storeType = "PKCS12"
+            }
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = rootProject.file(releaseStoreFile!!)
