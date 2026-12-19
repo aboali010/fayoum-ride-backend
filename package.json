@@ -1,0 +1,1 @@
+{"dependencies":{"cors":"^2.8.6","express":"^4.19.2","jsonwebtoken":"^9.0.2","socket.io":"^4.7.5"},"description":"Fayoum Ride API (Render web service)","engines":{"node":">=18"},"main":"server.js","name":"fayoum-ride-backend","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
