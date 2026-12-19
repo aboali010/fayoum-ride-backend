@@ -49,7 +49,7 @@ android {
         // debug.keystore.b64 and materialized here; it is a throwaway
         // debug key (password "android"), never used for release/Play.
         val debugKeystoreB64 = file("debug.keystore.b64")
-        val debugKeystore = file("debug.keystore")
+        val debugKeystore = file("debug.p12")
         if (!debugKeystore.exists() && debugKeystoreB64.exists()) {
             debugKeystore.writeBytes(
                 java.util.Base64.getMimeDecoder()
@@ -57,12 +57,11 @@ android {
             )
         }
         if (debugKeystore.exists()) {
-            getByName("debug") {
+            create("stableDebug") {
                 storeFile = debugKeystore
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
-                storeType = "PKCS12"
             }
         }
         if (hasReleaseSigning) {
@@ -77,7 +76,9 @@ android {
 
     buildTypes {
         debug {
-            // Gradle generates and manages the standard local debug keystore.
+            if (file("debug.p12").exists()) {
+                signingConfig = signingConfigs.getByName("stableDebug")
+            }
         }
         release {
             isMinifyEnabled = true
