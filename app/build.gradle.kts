@@ -1,13 +1,37 @@
+import java.util.Properties
+
+// Release signing credentials live OUTSIDE git: copy keystore.properties.example
+// to keystore.properties (gitignored) next to this file and fill in the real
+// keystore path/passwords locally, or set the FAYOUM_* environment variables
+// in CI secrets. Without them the release build stays unsigned (compile/R8
+// check only) and must not be uploaded to Play.
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+fun signingValue(prop: String, env: String): String? =
+    keystoreProps.getProperty(prop)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "FAYOUM_KEYSTORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "FAYOUM_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "FAYOUM_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "FAYOUM_KEY_PASSWORD")
+val hasReleaseSigning = listOf(
+    releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
+).all { it != null } && rootProject.file(releaseStoreFile!!).exists()
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.google.services)
+    alias(libs.plugins.firebase.crashlytics)
 }
 
 android {
-    namespace = "com.example"
+    namespace = "com.fayoumride.app"
     compileSdk = 36
 
     defaultConfig {
@@ -18,16 +42,31 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // Gradle generates and manages the standard local debug keystore.
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
